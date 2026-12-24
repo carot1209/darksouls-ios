@@ -16,6 +16,9 @@ BANG = [
         ("loc_nghieng", "Lọc texture nghiêng", 0, [
             ("Theo game", ""), ("4x", "DARKSOULS_ANISO=4"), ("8x", "DARKSOULS_ANISO=8"),
             ("16x", "DARKSOULS_ANISO=16")]),
+        ("net_texture", "Độ nét texture", 0, [
+            ("Nét gốc", ""), ("Nhẹ RAM (bỏ lớp to nhất)", "RECOMP_TEXTURE_SKIP=1"),
+            ("Không nén (tốn RAM, để so hình)", "RECOMP_ASTC=0")]),
         ("khung_cho", "Số khung hình gối đầu", 0, [
             ("Theo runtime", ""), ("2 (bớt trễ)", "RECOMP_FRAMES_IN_FLIGHT=2"),
             ("3 (mượt hơn)", "RECOMP_FRAMES_IN_FLIGHT=3")]),
