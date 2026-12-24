@@ -11,10 +11,13 @@ clang++ "${CO_IOS[@]}" -include bit -I "$lam/x86recomp/src" -c "$lam/x86recomp/s
 find "$o" -name '*.o' | sort > "$w/o.txt"; echo "$w/lifted_table.o" >> "$w/o.txt"
 thieu=$(comm -3 <(find "$lam/lift/generated" -name '*.cpp' -printf '%f\n' | sed 's/cpp$/o/' | sort) <(find "$o" -name '*.o' -printf '%f\n' | sort))
 [ -z "$thieu" ] || { echo "LỖI: mã game biên dịch chưa đủ hoặc thừa: $(echo $thieu | head -c 300)"; exit 1; }
+# Ký hiệu hệ thống mà mã game và runtime cần, nhưng trong danh sách máy Mac chưa có.
 # Ký hiệu hệ thống mà mã game cần, thêm vào danh sách máy Mac đã xác nhận cho runtime.
 xargs -a "$w/o.txt" llvm-nm-21 -u -j 2>/dev/null | grep '^_' | sort -u > "$w/can.txt"
 { xargs -a "$w/o.txt" llvm-nm-21 --defined-only -g -j; llvm-nm-21 --defined-only -g -j "$ra"/*.a; } 2>/dev/null | grep '^_' | sort -u > "$w/co.txt"
 comm -23 "$w/can.txt" "$w/co.txt" > "$w/he.txt"
+# Ngoại lệ Objective-C của runtime (máy Mac không báo vì chúng nằm trong libobjc, không phải thư viện của game).
+echo _OBJC_EHTYPE_\$_NSException >> "$w/he.txt"; sort -u -o "$w/he.txt" "$w/he.txt"
 nen="$(python3 -I "$goc/repo/tools/ios/tao_tbd.py" "$ra/ky_hieu.txt" "$w/he.txt" "$w/tbd")"
 nap=(); for f in "$ra"/librecomp_*.a "$ra/libvo.a"; do nap+=(-force_load "$f"); done
 for f in "$ra"/*.a; do case "$f" in */librecomp_*|*/libvo.a|*/libSDL3_test.a) ;; *) nap+=("$f");; esac; done

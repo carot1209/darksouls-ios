@@ -30,14 +30,14 @@ def main():
     da_co = set().union(*co.values())
     for s in open(them, encoding="utf-8").read().split():
         if s not in da_co:
-            co["libc++" if s.startswith("__Z") else "libSystem"].add(s)
+            co["libc++" if s.startswith("__Z") else "libobjc" if s.startswith("_OBJC_") else "libSystem"].add(s)
     goc = pathlib.Path(ra)
     goc.mkdir(parents=True)
     for t, ds in sorted(co.items()):
         if t not in thu_vien:
             sys.exit(f"không biết đường dẫn của thư viện {t}")
         lop = sorted(s[len("_OBJC_CLASS_$_"):] for s in ds if s.startswith("_OBJC_CLASS_$_"))
-        kh = sorted(s for s in ds if not s.startswith("_OBJC_"))
+        kh = sorted(s for s in ds if not s.startswith("_OBJC_") or s.startswith("_OBJC_EHTYPE_"))
         v = ["--- !tapi-tbd", "tbd-version: 4", "targets: [ arm64-ios ]", f"install-name: '{thu_vien[t]}'",
              "exports:", "  - targets: [ arm64-ios ]"]
         if kh:
