@@ -10,6 +10,7 @@
 #include <cstring>
 #include <string>
 
+#include "runtime/log.h"
 #include "runtime/platform.h"
 #include "runtime/runtime.h"
 
