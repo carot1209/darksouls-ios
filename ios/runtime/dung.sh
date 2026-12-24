@@ -61,7 +61,8 @@ vo() {
     || { grep -vE "^ld: warning" "$w/vo.lk.log" | head -40; exit 1; }
   { echo "# thu vien"; xcrun otool -L "$v/thu" | sed 1d | awk '{print $1}'; echo "# ky hieu"; xcrun nm -m -u "$v/thu"; } > "$ra/ky_hieu.txt"
   echo "ký hiệu: $(grep -c 'external' "$ra/ky_hieu.txt"), chưa có nguồn (phần của game):"
-  grep "dynamically looked up" "$ra/ky_hieu.txt" | awk '{for(i=1;i<=NF;i++) if($i ~ /^_/){print $i; break}}' | xcrun c++filt | head -40
+  [ -s "$ra/libvo.a" ] && echo "libvo.a: $(stat -f %z "$ra/libvo.a") byte"
+  grep "dynamically looked up" "$ra/ky_hieu.txt" | awk '{for(i=1;i<=NF;i++) if($i ~ /^_/){print $i; break}}' | xcrun c++filt | head -40 || true
 }
 
 case "${1:-}" in thu_vien) thu_vien;; runtime) runtime;; vo) vo;; *) echo "dung.sh thu_vien | runtime | vo" >&2; exit 2;; esac
