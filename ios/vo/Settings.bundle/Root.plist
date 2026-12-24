@@ -1,0 +1,113 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>PreferenceSpecifiers</key>
+	<array>
+		<dict>
+			<key>FooterText</key>
+			<string>Các mục này có tác dụng sau khi mở lại game.</string>
+			<key>Title</key>
+			<string>Đồ hoạ</string>
+			<key>Type</key>
+			<string>PSGroupSpecifier</string>
+		</dict>
+		<dict>
+			<key>DefaultValue</key>
+			<false/>
+			<key>Key</key>
+			<string>khu_rang_cua</string>
+			<key>Title</key>
+			<string>Khử răng cưa (SMAA)</string>
+			<key>Type</key>
+			<string>PSToggleSwitchSpecifier</string>
+		</dict>
+		<dict>
+			<key>DefaultValue</key>
+			<integer>0</integer>
+			<key>Key</key>
+			<string>loc_nghieng</string>
+			<key>Title</key>
+			<string>Lọc texture nghiêng</string>
+			<key>Titles</key>
+			<array>
+				<string>Theo game</string>
+				<string>4x</string>
+				<string>8x</string>
+				<string>16x</string>
+			</array>
+			<key>Type</key>
+			<string>PSMultiValueSpecifier</string>
+			<key>Values</key>
+			<array>
+				<integer>0</integer>
+				<integer>1</integer>
+				<integer>2</integer>
+				<integer>3</integer>
+			</array>
+		</dict>
+		<dict>
+			<key>DefaultValue</key>
+			<integer>0</integer>
+			<key>Key</key>
+			<string>khung_cho</string>
+			<key>Title</key>
+			<string>Số khung hình gối đầu</string>
+			<key>Titles</key>
+			<array>
+				<string>Theo runtime</string>
+				<string>2 (bớt trễ)</string>
+				<string>3 (mượt hơn)</string>
+			</array>
+			<key>Type</key>
+			<string>PSMultiValueSpecifier</string>
+			<key>Values</key>
+			<array>
+				<integer>0</integer>
+				<integer>1</integer>
+				<integer>2</integer>
+			</array>
+		</dict>
+		<dict>
+			<key>FooterText</key>
+			<string>Ghi vào ds_do.log trong thư mục của app. Có tác dụng sau khi mở lại game.</string>
+			<key>Title</key>
+			<string>Đo chỗ nghẽn</string>
+			<key>Type</key>
+			<string>PSGroupSpecifier</string>
+		</dict>
+		<dict>
+			<key>DefaultValue</key>
+			<true/>
+			<key>Key</key>
+			<string>ghi_do</string>
+			<key>Title</key>
+			<string>Ghi FPS, GPU, RAM mỗi 10 giây</string>
+			<key>Type</key>
+			<string>PSToggleSwitchSpecifier</string>
+		</dict>
+		<dict>
+			<key>DefaultValue</key>
+			<true/>
+			<key>Key</key>
+			<string>ghi_khung</string>
+			<key>Title</key>
+			<string>Ghi từng khung hình chậm</string>
+			<key>Type</key>
+			<string>PSToggleSwitchSpecifier</string>
+		</dict>
+		<dict>
+			<key>DefaultValue</key>
+			<false/>
+			<key>Key</key>
+			<string>gpu_tung_luot</string>
+			<key>Title</key>
+			<string>Đo GPU từng lượt vẽ (tốn máy)</string>
+			<key>Type</key>
+			<string>PSToggleSwitchSpecifier</string>
+		</dict>
+	</array>
+	<key>StringsTable</key>
+	<string>Root</string>
+</dict>
+</plist>
