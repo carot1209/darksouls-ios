@@ -28,5 +28,7 @@ jobs:
         with: {path: build/rt/prefix, key: "${{ steps.nho.outputs.cache-primary-key }}"}
       - name: Runtime
         run: bash ios/runtime/dung.sh runtime
+      - name: Vỏ app
+        run: bash ios/runtime/dung.sh vo
       - uses: actions/upload-artifact@v4
         with: {name: runtime-ios, path: build/rt/ra, if-no-files-found: error}

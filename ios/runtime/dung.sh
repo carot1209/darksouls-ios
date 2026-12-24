@@ -2,6 +2,8 @@
 # Dựng runtime x86recomp thành thư viện tĩnh cho iPhone, trên macOS có Xcode. Không cần gì của game.
 #   dung.sh thu_vien   SDL3, FFmpeg, glslang, SPIRV-Cross (tĩnh) -> build/rt/prefix
 #   dung.sh runtime    x86recomp + patches -> build/rt/ra/*.a
+#   dung.sh vo         vỏ app (ios/vo) -> build/rt/ra/libvo.a, và ky_hieu.txt: ký hiệu hệ thống nào ở thư viện nào.
+#                      PC dùng danh sách đó để ghép phần game vào mà không cần SDK của Apple.
 # Phiên bản và mã băm thư viện lấy theo darksouls-mac tools/deps.sh.
 set -euo pipefail
 goc="$(cd "$(dirname "$0")/../.." && pwd)"; w="$goc/build/rt"; p="$w/prefix"; src="$w/src"; ra="$w/ra"
@@ -37,4 +39,29 @@ runtime() {
   ls -la "$ra" | awk '{print $5,$9}'
 }
 
-case "${1:-}" in thu_vien) thu_vien;; runtime) runtime;; *) echo "dung.sh thu_vien | runtime" >&2; exit 2;; esac
+vo() {
+  local v="$w/vo" x="$src/x86recomp" f d nen=(); rm -rf "$v"; mkdir -p "$v"
+  local c=(-isysroot "$sdk" -arch arm64 -miphoneos-version-min="$DICH" -O2 -Wall -I"$p/include" -I"$x/src")
+  # shellcheck disable=SC2206
+  c+=($co)
+  xcrun clang "${c[@]}" -c "$goc/ios/vo/ho_tro.c" -o "$v/ho_tro.o"
+  xcrun clang++ "${c[@]}" -std=c++20 -c "$goc/ios/vo/cai_dat.cpp" -o "$v/cai_dat.o"
+  xcrun clang++ "${c[@]}" -std=c++20 -c "$goc/game/chay_game.cpp" -o "$v/chay_game.o"
+  xcrun clang++ "${c[@]}" -std=c++20 -fobjc-arc -c "$goc/ios/vo/main.mm" -o "$v/main.o"
+  rm -f "$ra/libvo.a"; xcrun ar rcs "$ra/libvo.a" "$v"/*.o
+  # Liên kết thử với SDK thật. Phần của game còn thiếu nên cho phép tìm lúc chạy; file này chỉ để đọc danh sách.
+  for f in "$ra"/librecomp_*.a "$ra/libvo.a"; do nen+=(-force_load "$f"); done
+  for f in "$ra"/*.a; do case "$f" in */librecomp_*|*/libvo.a|*/libSDL3_test.a) ;; *) nen+=("$f");; esac; done
+  for f in Foundation UIKit Metal QuartzCore MetalFX GameController CoreMotion CoreHaptics AVFoundation AudioToolbox \
+           CoreAudio CoreBluetooth CoreGraphics CoreVideo CoreMedia OpenGLES UniformTypeIdentifiers VideoToolbox \
+           CoreText ImageIO Security; do
+    d="$sdk/System/Library/Frameworks/$f.framework"; [ -d "$d" ] && nen+=(-framework "$f"); done
+  xcrun clang++ -isysroot "$sdk" -arch arm64 -miphoneos-version-min="$DICH" "${nen[@]}" -lobjc -lz -lbz2 -liconv \
+    -ObjC -Wl,-dead_strip_dylibs -Wl,-undefined,dynamic_lookup -o "$v/thu" > "$w/vo.lk.log" 2>&1 \
+    || { grep -vE "^ld: warning" "$w/vo.lk.log" | head -40; exit 1; }
+  { echo "# thu vien"; xcrun otool -L "$v/thu" | sed 1d | awk '{print $1}'; echo "# ky hieu"; xcrun nm -m -u "$v/thu"; } > "$ra/ky_hieu.txt"
+  echo "ký hiệu: $(grep -c 'external' "$ra/ky_hieu.txt"), chưa có nguồn (phần của game):"
+  grep "dynamically looked up" "$ra/ky_hieu.txt" | awk '{for(i=1;i<=NF;i++) if($i ~ /^_/){print $i; break}}' | xcrun c++filt | head -40
+}
+
+case "${1:-}" in thu_vien) thu_vien;; runtime) runtime;; vo) vo;; *) echo "dung.sh thu_vien | runtime | vo" >&2; exit 2;; esac
