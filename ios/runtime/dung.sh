@@ -11,7 +11,7 @@ sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
 co="-mcpu=$CPU -ffile-prefix-map=$w=rt"
 ios=(-G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_ARCHITECTURES=arm64
   -DCMAKE_OSX_DEPLOYMENT_TARGET="$DICH" -DCMAKE_OSX_SYSROOT=iphoneos -DCMAKE_INSTALL_PREFIX="$p"
-  -DCMAKE_PREFIX_PATH="$p" -DCMAKE_FIND_ROOT_PATH="$p" -DCMAKE_IGNORE_PREFIX_PATH=/opt/homebrew
+  -DCMAKE_PREFIX_PATH="$p" -DCMAKE_FIND_ROOT_PATH="$p" "-DCMAKE_IGNORE_PREFIX_PATH=/opt/homebrew;/usr/local"
   "-DCMAKE_C_FLAGS=$co" "-DCMAKE_CXX_FLAGS=$co" "-DCMAKE_OBJCXX_FLAGS=$co" "-DCMAKE_OBJC_FLAGS=$co")
 
 lay() {  # <url> <sha256> <tên>: tải, kiểm mã băm, giải nén vào $src/<tên>

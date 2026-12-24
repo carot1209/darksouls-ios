@@ -1,14 +1,16 @@
 name: runtime-ios
 # Dựng x86recomp và các thư viện mã nguồn mở của nó cho iPhone. Không có gì của game trong bước này.
+# Chỉ chạy khi gọi tay: tools/ios/goi_ci.sh gửi tới mọi loại máy Mac miễn phí và giữ máy nào chạy trước.
 on:
   workflow_dispatch:
-  push:
-    paths: ["ios/runtime/**", "patches/x86recomp/**", ".github/workflows/runtime-ios.yml"]
+    inputs:
+      may: {description: Loại máy, default: macos-15}
+run-name: runtime-ios trên ${{ inputs.may }}
 permissions:
   contents: read
 jobs:
   dung:
-    runs-on: macos-15
+    runs-on: ${{ inputs.may }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -17,7 +19,7 @@ jobs:
           sudo xcode-select -s "$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)"; xcodebuild -version
           brew install --quiet ninja glslang spirv-cross pkgconf
       - uses: actions/cache@v4
-        with: {path: build/rt/prefix, key: "tv-${{ hashFiles('ios/runtime/dung.sh') }}"}
+        with: {path: build/rt/prefix, key: "tv-${{ runner.arch }}-${{ hashFiles('ios/runtime/dung.sh') }}"}
       - name: Thư viện
         run: bash ios/runtime/dung.sh thu_vien
       - name: Runtime
