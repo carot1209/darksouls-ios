@@ -22,7 +22,7 @@ runtime() {
     git clone -q https://github.com/aplaino/x86recomp "$x"; git -C "$x" -c advice.detachedHead=false checkout -q "$X86"
     for v in "$goc"/patches/x86recomp/*.patch; do patch -s -p1 -d "$x" < "$v"; done
     # Mọi phần của runtime thành thư viện tĩnh: LiveContainer không chạy app có thư mục Frameworks.
-    sed -i '' -E 's/^(add_library\(recomp_[a-z0-9]+) SHARED/\1 STATIC/' "$x/CMakeLists.txt"
+    sed -i '' -E 's/^( *add_library\(recomp_[a-z0-9]+) SHARED/\1 STATIC/' "$x/CMakeLists.txt"
   fi
   # recomp_dbghelp không dùng tới, nhưng CMake đòi một thư mục mã nguồn cho nó.
   PKG_CONFIG_LIBDIR="$p/lib/pkgconfig" cmake -S "$x" -B "$x/b" "${ios[@]}" -DCMAKE_IGNORE_PREFIX_PATH= \
@@ -30,6 +30,10 @@ runtime() {
   cmake --build "$x/b" -j "$n" --target recomp_runtime recomp_d3d9 recomp_dinput8 recomp_xinput recomp_online \
     recomp_dsound recomp_quartz -- -k 0 > "$w/rt.b.log" 2>&1 || { grep -E "error:|FAILED" "$w/rt.b.log" | sort | uniq -c | head -60 || true; tail -15 "$w/rt.b.log"; exit 1; }
   find "$x/b" -name '*.a' -exec cp {} "$ra/" \;; cp "$p"/lib/*.a "$ra/"
+  # Thiếu phần nào thì báo ngay ở đây, đừng để tới lúc liên kết.
+  local thieu=""; for l in runtime d3d9 gfx hlsl image x87 audio dsound dinput8 xinput online quartz; do
+    [ -f "$ra/librecomp_$l.a" ] || thieu="$thieu $l"; done
+  [ -z "$thieu" ] || { echo "LỖI: thiếu thư viện:$thieu"; exit 1; }
   ls -la "$ra" | awk '{print $5,$9}'
 }
 
