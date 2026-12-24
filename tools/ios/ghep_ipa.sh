@@ -28,6 +28,7 @@ ld64.lld-21 -arch arm64 -platform_version ios 15.0 18.0 -dead_strip -ObjC -o "$a
   "${nap[@]}" -filelist "$w/o.txt" $nen > "$w/lk.log" 2>&1 || { grep -v warning "$w/lk.log" | head -40; exit 1; }
 cp "$goc/repo/ios/vo/Info.plist" "$app/"; cp -r "$goc/repo/ios/vo/Settings.bundle" "$app/"
 sed -i "s|<string>0.1</string>|<string>$ban</string>|" "$app/Info.plist"
+cp "$goc"/data/bieu_tuong/AppIcon*.png "$app/"
 cp "$goc/data/exe/unpacked/fmodex.dll" "$app/fmodex.dll"
 python3 -I "$goc/repo/tools/ios/kiem_khoi_tao.py" "$app/DarkSouls" "$ra" "${thu_tu[@]}" || exit 1
 # Chưa ký, chỉ thư viện hệ thống, không thư mục Frameworks (LiveContainer không nạp được).
