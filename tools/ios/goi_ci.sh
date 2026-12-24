@@ -1,17 +1,17 @@
 #!/bin/bash
-# Gọi một workflow trên mọi loại máy Mac miễn phí của GitHub, giữ máy nào chạy trước, huỷ phần còn lại,
-# rồi chờ xong và in kết quả. Cần gh đã đăng nhập.
+# Gọi một workflow nhiều lượt trên máy Mac miễn phí (chip Apple) của GitHub, giữ lượt nào chạy trước, huỷ phần còn lại,
+# rồi chờ xong và in kết quả. Cần gh đã đăng nhập. Máy Intel kẹt ở brew hơn 10 phút, macos-14 bị huỷ ngay: không gọi.
 #   goi_ci.sh <workflow.yml> [tham số -f ...]
+# MAY: các lượt cần gọi (gói miễn phí chạy cùng lúc 5 máy Mac). MOC: tính cả lượt đã gọi từ giờ này (UTC, dạng 2026-12-24T17:55:00Z).
 set -uo pipefail
 wf="$1"; shift; R="${KHO:-carot1209/darksouls-ios}"
-moc="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-for m in macos-15 macos-26 macos-14 macos-15-intel; do gh workflow run "$wf" -R "$R" -f may="$m" "$@" > /dev/null || echo "không gọi được $m"; done
-ds() { gh run list -R "$R" --workflow "$wf" --created ">=$moc" --json databaseId,status,displayTitle --jq '.[]|[.databaseId,.status,.displayTitle]|@tsv' | tr -d '\r'; }
+moc="${MOC:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"
+for m in ${MAY-macos-15 macos-26 macos-15 macos-26 macos-15}; do gh workflow run "$wf" -R "$R" -f may="$m" "$@" > /dev/null || echo "không gọi được $m"; done
+ds() { gh run list -R "$R" --workflow "$wf" --created ">=$moc" --json databaseId,status,conclusion,displayTitle --jq '.[]|select(.conclusion!="cancelled")|[.databaseId,.status,.displayTitle]|@tsv' | tr -d '\r'; }
 chon=""
 for _ in $(seq 240); do
   sleep 15
-  # Máy Intel chậm hơn: chỉ lấy khi chưa có máy Apple nào chạy.
-  chon="$(ds | awk -F'\t' '$2=="in_progress"||$2=="completed"{print ($3~/intel/?1:0) "\t" $1}' | sort | head -1 | cut -f2)"
+  chon="$(ds | awk -F'\t' '($2=="in_progress"||$2=="completed") && $3!~/intel/{print $1}' | sort | head -1)"
   [ -n "$chon" ] && [ "$(gh api "repos/$R/actions/runs/$chon/jobs" --jq '.jobs[0].runner_name // ""' | tr -d '\r')" != "" ] && break
   chon=""
 done
