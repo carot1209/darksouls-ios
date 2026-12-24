@@ -14,5 +14,12 @@ case "$dich" in
   runtime) dic=(recomp_runtime recomp_d3d9 recomp_dinput8 recomp_xinput recomp_online recomp_dsound recomp_quartz) ;;
   *) dic=(darksouls) ;;
 esac
-nice -n 5 ninja -C "$ra" -j "${LUONG:-4}" "${dic[@]}" > "$ra.ninja.log" 2>&1 || { grep -E "error|FAILED|ninja:" "$ra.ninja.log" | head -40; exit 1; }
+chay() { nice -n 5 ninja -C "$ra" "$@" >> "$ra.ninja.log" 2>&1 || { grep -E "error|FAILED|ninja:" "$ra.ninja.log" | head -40; exit 1; }; }
+: > "$ra.ninja.log"
+if [ "$dich" != runtime ]; then
+  # Tệp mã trên 4 MB cần 1-2 GB RAM mỗi tệp để biên dịch: làm trước, mỗi lần LUONG_TO tệp (mặc định 2).
+  mapfile -t to < <(find "$lam/lift/generated" -name '*.cpp' -size +4M -printf 'CMakeFiles/ds_ma.dir%p.o\n')
+  [ "${#to[@]}" -eq 0 ] || chay -j "${LUONG_TO:-2}" "${to[@]}"
+fi
+chay -j "${LUONG:-4}" "${dic[@]}"
 tail -2 "$ra.ninja.log"
