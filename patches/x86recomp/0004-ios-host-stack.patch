@@ -1,0 +1,57 @@
+diff -ruN a/src/runtime/process.cpp b/src/runtime/process.cpp
+--- a/src/runtime/process.cpp	2026-12-24 17:15:18.153670054 +0000
++++ b/src/runtime/process.cpp	2026-12-24 17:15:18.166833412 +0000
+@@ -1,6 +1,10 @@
+ // Process and thread bring-up: arena, image, PEB/TEB, TLS, stacks, and the
+ // host threads that run guest code.
+ 
++#if defined(__APPLE__)
++#include <TargetConditionals.h>
++#endif
++
+ #include <pthread.h>
+ #include <sys/mman.h>
+ #include <sys/stat.h>
+@@ -45,7 +49,15 @@
+ // Host stack for each guest thread. Guest call depth maps 1:1 onto host
+ // call depth, and lifted frames are larger than the originals, so be
+ // generous; the memory is only touched as needed.
++#if defined(__APPLE__) && TARGET_OS_IPHONE
++// iOS gives an app only a few GB of address space, and the guest arena takes
++// 4 of them: a few 256 MB stacks use up the rest and pthread_create fails.
++constexpr size_t kHostStack = 16u << 20;
++constexpr size_t kMainHostStack = 64u << 20;
++#else
+ constexpr size_t kHostStack = 256u << 20;
++constexpr size_t kMainHostStack = kHostStack;
++#endif
+ 
+ constexpr uint32_t kTlsArraySlots = 64;
+ 
+@@ -304,7 +316,8 @@
+   pthread_attr_init(&attr);
+   pthread_attr_setstacksize(&attr, kHostStack);
+   pthread_t th;
+-  if (pthread_create(&th, &attr, fn, arg) != 0) FatalF("pthread_create failed");
++  if (const int e = pthread_create(&th, &attr, fn, arg))
++    FatalF("pthread_create failed (error %d, %zu MB stack)", e, kHostStack >> 20);
+   pthread_attr_destroy(&attr);
+   pthread_detach(th);
+ }
+@@ -362,13 +375,13 @@
+ }  // namespace
+ 
+ static uint32_t RunOnMainThread(Thread* t, gaddr entry) {
+-  void* stack = mmap(nullptr, kHostStack, PROT_READ | PROT_WRITE,
++  void* stack = mmap(nullptr, kMainHostStack, PROT_READ | PROT_WRITE,
+                      MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+   if (stack == MAP_FAILED) FatalF("cannot allocate the main guest stack");
+   g_main_thread = t;
+   g_main_entry = entry;
+-  platform::RunOnStack(stack, kHostStack, GuestMainTrampoline);
+-  munmap(stack, kHostStack);
++  platform::RunOnStack(stack, kMainHostStack, GuestMainTrampoline);
++  munmap(stack, kMainHostStack);
+   return g_main_exit;
+ }
+ 

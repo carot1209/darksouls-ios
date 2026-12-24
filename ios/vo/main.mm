@@ -2,6 +2,7 @@
 #import <UIKit/UIKit.h>
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
+#include <mach/mach.h>
 #include <os/proc.h>
 #include <sys/utsname.h>
 #include <unistd.h>
@@ -41,6 +42,12 @@ static void MoNhatKy(NSString* docs) {
   fprintf(stderr, "Dark Souls PTDE cho iPhone, ban %s, %s, iOS %s, RAM con %zu MB\n",
           [NSBundle.mainBundle.infoDictionary[@"CFBundleShortVersionString"] UTF8String], u.machine,
           UIDevice.currentDevice.systemVersion.UTF8String, os_proc_available_memory() >> 20);
+  // Vùng địa chỉ iOS cho app: game giữ chỗ 4 GB, ngăn xếp các luồng và Metal chia nhau phần còn lại.
+  task_vm_info_data_t v{};
+  mach_msg_type_number_t n = TASK_VM_INFO_COUNT;
+  if (task_info(mach_task_self(), TASK_VM_INFO, reinterpret_cast<task_info_t>(&v), &n) == KERN_SUCCESS)
+    fprintf(stderr, "dia chi: %llu MB, da dung %llu MB\n",
+            (unsigned long long)(v.max_address - v.min_address) >> 20, (unsigned long long)v.virtual_size >> 20);
 }
 
 int main(int, char**) {
