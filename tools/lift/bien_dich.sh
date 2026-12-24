@@ -13,7 +13,12 @@ nguon="$lam/lift/generated"; ra="$lam/build/ios_ma"; mkdir -p "$ra"
   for f in "$nguon"/*.cpp; do echo "build $(basename "$f" .cpp).o: cc $f"; done
 } > "$ra/build.ninja"
 bd=$(date +%s)
-ninja -C "$ra" -j "$viec" -k 0 > "$ra/log.txt" 2>&1 && kq=ổn || kq=HỎNG
+# Tệp mã trên 6 MB cần nhiều RAM: làm riêng, mỗi lần 2 tệp.
+mapfile -t nho < <(find "$nguon" -name '*.cpp' -size -5901k -printf '%f\n' | sed 's/\.cpp$/.o/')
+mapfile -t to < <(find "$nguon" -name '*.cpp' -size +5900k -printf '%f\n' | sed 's/\.cpp$/.o/')
+kq=ổn; : > "$ra/log.txt"
+[ "${#nho[@]}" -eq 0 ] || nice -n 5 ninja -C "$ra" -j "$viec" -k 0 "${nho[@]}" >> "$ra/log.txt" 2>&1 || kq=HỎNG
+[ "${#to[@]}" -eq 0 ] || nice -n 5 ninja -C "$ra" -j 2 -k 0 "${to[@]}" >> "$ra/log.txt" 2>&1 || kq=HỎNG
 echo "biên dịch: $kq, $(($(date +%s)-bd)) giây với $viec việc song song"
 [ "$kq" = ổn ] || grep -E "error|FAILED" "$ra/log.txt" | head -20
 llvm-size-21 -A "$ra"/*.o | awk '/^__/{a[$1]+=$2} END{for(k in a) printf "  %-20s %8.1f MB\n",k,a[k]/1048576}' | sort -k2 -rn | head -8
