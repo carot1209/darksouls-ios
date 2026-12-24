@@ -1,0 +1,190 @@
+diff -ruN a/src/runtime/watchdog.cpp b/src/runtime/watchdog.cpp
+--- a/src/runtime/watchdog.cpp	2026-12-24 12:23:48.060974200 +0000
++++ b/src/runtime/watchdog.cpp	2026-12-24 17:37:48.556921085 +0000
+@@ -7,6 +7,9 @@
+ #include <pthread.h>
+ #include <signal.h>
+ #include <unistd.h>
++#if defined(__APPLE__)
++#include <mach/mach.h>
++#endif
+ 
+ #include <algorithm>
+ #include <atomic>
+@@ -18,6 +21,7 @@
+ #include <mutex>
+ #include <string>
+ #include <thread>
++#include <unordered_map>
+ #include <vector>
+ 
+ #include "runtime/platform.h"
+@@ -273,6 +277,159 @@
+   }
+ }
+ 
++// <ID>_CPU_PROFILE=s: every s seconds a "cpu:" line, the share of a core each
++// thread used; meanwhile the busy guest threads are sampled every 10 ms or
++// so, one line a sample ("<tid> <innermost> <caller> ...") in
++// DataDir()/profiles. Frames in the image that holds this function are
++// offsets into it, to be named on another machine: dladdr takes a
++// millisecond in an image with 100,000 functions.
++uint64_t ThreadCpuNs(pthread_t th) {
++#if defined(__APPLE__)
++  thread_basic_info_data_t i;
++  mach_msg_type_number_t n = THREAD_BASIC_INFO_COUNT;
++  if (thread_info(pthread_mach_thread_np(th), THREAD_BASIC_INFO, reinterpret_cast<thread_info_t>(&i), &n) !=
++      KERN_SUCCESS)
++    return 0;
++  return (uint64_t(i.user_time.seconds) + i.system_time.seconds) * 1000000000u +
++         (uint64_t(i.user_time.microseconds) + i.system_time.microseconds) * 1000u;
++#else
++  clockid_t c;
++  timespec t;
++  if (pthread_getcpuclockid(th, &c) || clock_gettime(c, &t)) return 0;
++  return uint64_t(t.tv_sec) * 1000000000u + uint64_t(t.tv_nsec);
++#endif
++}
++
++// CPU time of the process's other threads (rendering, audio, the system's),
++// by name.
++void AddOtherThreads(const std::vector<HostThread>& guest, std::map<std::string, uint64_t>* out) {
++#if defined(__APPLE__)
++  thread_act_array_t list;
++  mach_msg_type_number_t count = 0;
++  if (task_threads(mach_task_self(), &list, &count) != KERN_SUCCESS) return;
++  for (mach_msg_type_number_t i = 0; i < count; i++) {
++    const pthread_t th = pthread_from_mach_thread_np(list[i]);
++    bool known = false;
++    for (const HostThread& g : guest) known = known || (th && pthread_equal(g.th, th));
++    if (th && !known) {
++      char name[64] = "";
++      pthread_getname_np(th, name, sizeof name);
++      (*out)[*name ? name : "(unnamed)"] += ThreadCpuNs(th);
++    }
++    mach_port_deallocate(mach_task_self(), list[i]);
++  }
++  vm_deallocate(mach_task_self(), vm_address_t(list), count * sizeof(thread_act_t));
++#else
++  (void)guest;
++  (void)out;
++#endif
++}
++
++void CpuProfileMain(double period_s) {
++  platform::SetThreadQos({platform::ThreadQos::kUserInitiated, 0});
++  Dl_info self{};
++  dladdr(reinterpret_cast<void*>(&StartWatchdog), &self);
++  const uintptr_t base = reinterpret_cast<uintptr_t>(self.dli_fbase);
++  std::unordered_map<void*, std::string> names;  // innermost frames elsewhere
++  FILE* f = std::fopen(ReportPath("profile").c_str(), "w");
++  size_t written = 0;
++  std::map<unsigned, uint64_t> before;
++  std::map<std::string, uint64_t> others_before;
++  std::vector<HostThread> threads, busy;
++  uint64_t start = platform::MonotonicNs(), t0 = start;
++  for (;;) {
++    platform::SleepUntilNs(platform::MonotonicNs() + 10000000u);
++    const uint64_t now = platform::MonotonicNs();
++    if (double(now - start) >= period_s * 1e9) {
++      {
++        std::lock_guard<std::mutex> l(g_mu);
++        threads = g_threads;
++      }
++      const double wall = double(now - start);
++      std::vector<std::pair<double, std::string>> v;
++      busy.clear();
++      std::map<unsigned, uint64_t> cpu;
++      for (const HostThread& t : threads) {
++        if (pthread_kill(t.th, 0) != 0) continue;
++        const uint64_t ns = ThreadCpuNs(t.th);
++        cpu[t.tid] = ns;
++        const auto b = before.find(t.tid);
++        const double share = b != before.end() && ns >= b->second ? double(ns - b->second) / wall : 0;
++        char n[48];
++        std::snprintf(n, sizeof n, "%s %04X", t.name.c_str(), t.tid);
++        v.push_back({share, n});
++        if (share >= 0.10 && busy.size() < 4) busy.push_back(t);
++      }
++      std::map<std::string, uint64_t> others;
++      AddOtherThreads(threads, &others);
++      for (const auto& [n, ns] : others) {
++        const auto b = others_before.find(n);
++        if (b != others_before.end() && ns >= b->second) v.push_back({double(ns - b->second) / wall, n});
++      }
++      std::sort(v.rbegin(), v.rend());
++      std::string line;
++      for (const auto& [share, n] : v) {
++        if (share < 0.01) break;
++        char t[96];
++        std::snprintf(t, sizeof t, "%s%s %.0f%%", line.empty() ? "" : ", ", n.c_str(), share * 100);
++        line += t;
++      }
++      std::fprintf(stderr, "cpu: t=%.1f s: %s\n", double(now - t0) / 1e9, line.c_str());
++      if (f) {
++        std::fprintf(f, "# t=%.1f\n", double(now - t0) / 1e9);
++        std::fflush(f);
++      }
++      before = std::move(cpu);
++      others_before = std::move(others);
++      start = now;
++    }
++    if (!f || !g_active.load() || written > (24u << 20)) continue;
++    for (const HostThread& t : busy) {
++      g_sample_state.store(1);
++      if (pthread_kill(t.th, SIGUSR2) != 0) {
++        g_sample_state.store(0);
++        continue;
++      }
++      for (int i = 0; i < 50 && g_sample_state.load() != 2; i++)
++        std::this_thread::sleep_for(std::chrono::microseconds(100));
++      if (g_sample_state.load() != 2) {
++        g_sample_state.store(0);
++        continue;
++      }
++      std::string line;
++      char h[96];
++      std::snprintf(h, sizeof h, "%04X", t.tid);
++      line = h;
++      int kept = 0;
++      auto add = [&](void* pc) {
++        const uintptr_t a = reinterpret_cast<uintptr_t>(pc);
++        if (a >= base && a - base < (uintptr_t(1) << 29)) {
++          std::snprintf(h, sizeof h, " %lx", (unsigned long)(a - base));
++        } else {
++          if (kept) return;  // only the innermost of the frames elsewhere
++          auto it = names.find(pc);
++          if (it == names.end()) {
++            Dl_info i{};
++            const bool ok = dladdr(pc, &i);
++            const char* file = ok && i.dli_fname ? std::strrchr(i.dli_fname, '/') : nullptr;
++            it = names.emplace(pc, std::string(file ? file + 1 : "?") + ":" +
++                                       (ok && i.dli_sname ? i.dli_sname : "?")).first;
++          }
++          std::snprintf(h, sizeof h, " %.90s", it->second.c_str());
++        }
++        line += h;
++        kept++;
++      };
++      if (g_sample_pc) add(g_sample_pc);
++      for (int i = 2; i < g_sample_n && kept < 14; i++) add(g_sample_frames[i]);
++      g_sample_state.store(0);
++      line += '\n';
++      std::fwrite(line.data(), 1, line.size(), f);
++      written += line.size();
++    }
++  }
++}
++
+ }  // namespace
+ 
+ void StartWatchdog() {
+@@ -288,6 +445,8 @@
+   std::thread(WatchdogMain).detach();
+   if (const char* e = Env("HITCH_STACKS"); e && std::atof(e) > 0)
+     std::thread(HitchMain, std::atof(e)).detach();
++  else if (const char* p = Env("CPU_PROFILE"); p && std::atof(p) > 0)
++    std::thread(CpuProfileMain, std::atof(p)).detach();
+ }
+ 
+ void RegisterGuestHostThread(const char* name, unsigned tid) {

@@ -12,6 +12,7 @@
 #include <string>
 
 #include "../../game/chay_game.h"
+#include "runtime/platform.h"
 #include "cai_dat.h"
 
 static bool Co(NSString* p) { return [NSFileManager.defaultManager fileExistsAtPath:p]; }
@@ -50,6 +51,76 @@ static void MoNhatKy(NSString* docs) {
             (unsigned long long)(v.max_address - v.min_address) >> 20, (unsigned long long)v.virtual_size >> 20);
 }
 
+// Bảng tiến độ khi game tạo shader. Game tạo hết một lượt trên luồng chính trước khung hình đầu, vòng lặp của UIKit
+// không chạy nên phải tự đẩy hình lên bằng CATransaction flush. Bộ hẹn giờ chỉ chạy khi vòng lặp chạy lại, tức là
+// khi game đã vẽ tiếp: lúc đó cất bảng đi.
+static constexpr int kTongShader = 1455;  // số shader trong dữ liệu game
+static UIWindow* g_bang;
+static UILabel* g_chu;
+static UIProgressView* g_vach;
+static int g_so_shader;
+static CFAbsoluteTime g_dau, g_cuoi, g_ve;
+
+@interface NgangVC : UIViewController
+@end
+@implementation NgangVC
+- (UIInterfaceOrientationMask)supportedInterfaceOrientations { return UIInterfaceOrientationMaskLandscape; }
+- (BOOL)prefersStatusBarHidden { return YES; }
+- (BOOL)prefersHomeIndicatorAutoHidden { return YES; }
+@end
+
+static void MoBang() {
+  UIWindowScene* canh = nil;
+  for (UIScene* s in UIApplication.sharedApplication.connectedScenes)
+    if ([s isKindOfClass:UIWindowScene.class]) canh = (UIWindowScene*)s;
+  if (!canh) return;
+  g_bang = [[UIWindow alloc] initWithWindowScene:canh];
+  g_bang.windowLevel = UIWindowLevelNormal + 1;
+  g_bang.userInteractionEnabled = NO;
+  g_bang.rootViewController = [NgangVC new];
+  UIView* v = g_bang.rootViewController.view;
+  v.backgroundColor = UIColor.blackColor;
+  const CGSize k = g_bang.bounds.size;
+  v.frame = CGRectMake(0, 0, k.width, k.height);
+  g_chu = [[UILabel alloc] initWithFrame:CGRectMake(20, k.height / 2 - 70, k.width - 40, 80)];
+  g_chu.numberOfLines = 3;
+  g_chu.textAlignment = NSTextAlignmentCenter;
+  g_chu.textColor = [UIColor colorWithWhite:0.85 alpha:1];
+  g_chu.font = [UIFont systemFontOfSize:17];
+  g_vach = [[UIProgressView alloc] initWithFrame:CGRectMake(k.width * 0.25, k.height / 2 + 24, k.width * 0.5, 4)];
+  [v addSubview:g_chu];
+  [v addSubview:g_vach];
+  g_bang.hidden = NO;
+  [NSTimer scheduledTimerWithTimeInterval:0.25 repeats:YES block:^(NSTimer* t) {
+    if (CFAbsoluteTimeGetCurrent() - g_cuoi < 0.5) return;
+    [t invalidate];
+    fprintf(stderr, "shader: %d cai trong %.1f giay\n", g_so_shader, g_cuoi - g_dau);
+    g_bang.hidden = YES;
+    g_bang = nil;
+    g_chu = nil;
+    g_vach = nil;
+  }];
+}
+
+static void CoShader() {
+  if (!NSThread.isMainThread) return;
+  const CFAbsoluteTime t = CFAbsoluteTimeGetCurrent();
+  // Vài shader lẻ giữa lúc chơi không mở bảng: chỉ mở khi cả loạt kéo dài quá một giây.
+  if (t - g_cuoi > 2 && !g_bang) g_dau = t, g_so_shader = 0;
+  g_cuoi = t;
+  g_so_shader++;
+  if (t - g_dau < 1 || t - g_ve < 0.2) return;
+  g_ve = t;
+  @autoreleasepool {
+    if (!g_bang) MoBang();
+    g_chu.text = [NSString stringWithFormat:@"Đang chuẩn bị shader: %d / %d\nLần đầu mất vài phút. "
+                                             "Giữ app mở, đừng khoá màn hình.", g_so_shader, kTongShader];
+    [g_vach setProgress:MIN(1.0f, float(g_so_shader) / kTongShader) animated:NO];
+    [g_bang layoutIfNeeded];
+    [CATransaction flush];
+  }
+}
+
 int main(int, char**) {
   NSString* docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
   MoNhatKy(docs);
@@ -73,6 +144,7 @@ int main(int, char**) {
   }
   NSString* fmodex = [NSBundle.mainBundle pathForResource:@"fmodex" ofType:@"dll"];
   fprintf(stderr, "game: %s\n", game.lastPathComponent.UTF8String);
+  recomp::platform::g_shader_created = CoShader;
   const int kq = ChayGame(game.fileSystemRepresentation, fmodex ? fmodex.fileSystemRepresentation : "");
   fprintf(stderr, "game thoat, ma %d\n", kq);
   return kq;

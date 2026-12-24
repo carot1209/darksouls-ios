@@ -70,7 +70,7 @@
 		</dict>
 		<dict>
 			<key>FooterText</key>
-			<string>Ghi vào ds_do.log trong thư mục của app. Có tác dụng sau khi mở lại game.</string>
+			<string>Ghi vào ds_log.txt trong thư mục của app. Có tác dụng sau khi mở lại game.</string>
 			<key>Title</key>
 			<string>Đo chỗ nghẽn</string>
 			<key>Type</key>
@@ -93,6 +93,16 @@
 			<string>ghi_khung</string>
 			<key>Title</key>
 			<string>Ghi từng khung hình chậm</string>
+			<key>Type</key>
+			<string>PSToggleSwitchSpecifier</string>
+		</dict>
+		<dict>
+			<key>DefaultValue</key>
+			<true/>
+			<key>Key</key>
+			<string>do_cpu</string>
+			<key>Title</key>
+			<string>Đo CPU từng luồng và từng hàm</string>
 			<key>Type</key>
 			<string>PSToggleSwitchSpecifier</string>
 		</dict>

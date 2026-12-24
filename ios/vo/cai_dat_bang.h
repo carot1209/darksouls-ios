@@ -7,5 +7,6 @@ inline constexpr MucCaiDat kCaiDat[] = {
     {"khung_cho", 0, {"", "RECOMP_FRAMES_IN_FLIGHT=2", "RECOMP_FRAMES_IN_FLIGHT=3"}},
     {"ghi_do", 1, {"", "DARKSOULS_FPS_REPORT=10"}},
     {"ghi_khung", 1, {"", "DARKSOULS_HITCH=50"}},
+    {"do_cpu", 1, {"", "DARKSOULS_CPU_PROFILE=10 DARKSOULS_PERF=1"}},
     {"gpu_tung_luot", 0, {"", "RECOMP_GPU_PASSES=1"}},
 };

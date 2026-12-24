@@ -20,9 +20,11 @@ BANG = [
             ("Theo runtime", ""), ("2 (bớt trễ)", "RECOMP_FRAMES_IN_FLIGHT=2"),
             ("3 (mượt hơn)", "RECOMP_FRAMES_IN_FLIGHT=3")]),
     ]),
-    ("Đo chỗ nghẽn", "Ghi vào ds_do.log trong thư mục của app. Có tác dụng sau khi mở lại game.", [
+    ("Đo chỗ nghẽn", "Ghi vào ds_log.txt trong thư mục của app. Có tác dụng sau khi mở lại game.", [
         ("ghi_do", "Ghi FPS, GPU, RAM mỗi 10 giây", 1, [("Tắt", ""), ("Bật", "DARKSOULS_FPS_REPORT=10")]),
         ("ghi_khung", "Ghi từng khung hình chậm", 1, [("Tắt", ""), ("Bật", "DARKSOULS_HITCH=50")]),
+        ("do_cpu", "Đo CPU từng luồng và từng hàm", 1, [
+            ("Tắt", ""), ("Bật", "DARKSOULS_CPU_PROFILE=10 DARKSOULS_PERF=1")]),
         ("gpu_tung_luot", "Đo GPU từng lượt vẽ (tốn máy)", 0, [("Tắt", ""), ("Bật", "RECOMP_GPU_PASSES=1")]),
     ]),
 ]

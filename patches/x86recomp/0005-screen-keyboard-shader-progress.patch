@@ -1,0 +1,190 @@
+diff -ruN a/src/runtime/gfx/metal_device.mm b/src/runtime/gfx/metal_device.mm
+--- a/src/runtime/gfx/metal_device.mm	2026-12-24 12:23:47.969334100 +0000
++++ b/src/runtime/gfx/metal_device.mm	2026-12-24 17:33:40.059964421 +0000
+@@ -65,6 +65,7 @@
+ #include <unordered_set>
+ #include <vector>
+ 
++#include "runtime/platform.h"
+ #include "runtime/gfx/device.h"
+ // kSmaaHlsl: SMAA.hlsl (smaa/, MIT), and its lookup textures.
+ #include "runtime/gfx/smaa/AreaTex.h"
+@@ -1452,6 +1453,7 @@
+         pc_.shaders++;
+         pc_.shader_ns += NowNs() - perf_t0;
+       }
++      if (platform::g_shader_created) platform::g_shader_created();
+       return sid;
+     }
+   }
+diff -ruN a/src/runtime/hle/user32_window.cpp b/src/runtime/hle/user32_window.cpp
+--- a/src/runtime/hle/user32_window.cpp	2026-12-24 12:23:48.031403000 +0000
++++ b/src/runtime/hle/user32_window.cpp	2026-12-24 17:33:40.060369834 +0000
+@@ -1141,12 +1141,125 @@
+ 
+ namespace {
+ 
++// Text from an on-screen keyboard, typed as US-layout key presses: games read
++// keys (messages, DirectInput or GetKeyboardState), not text. One key at a
++// time, each held long enough for a 30 FPS game to see it.
++struct TypedKey {
++  SDL_Scancode sc;
++  bool shift;
++};
++std::deque<TypedKey> g_typing;
++
++void TypeText(const char* utf8) {
++  static const struct { char n, s; SDL_Scancode sc; } k[] = {
++      {'0', ')', SDL_SCANCODE_0}, {'1', '!', SDL_SCANCODE_1}, {'2', '@', SDL_SCANCODE_2},
++      {'3', '#', SDL_SCANCODE_3}, {'4', '$', SDL_SCANCODE_4}, {'5', '%', SDL_SCANCODE_5},
++      {'6', '^', SDL_SCANCODE_6}, {'7', '&', SDL_SCANCODE_7}, {'8', '*', SDL_SCANCODE_8},
++      {'9', '(', SDL_SCANCODE_9}, {'-', '_', SDL_SCANCODE_MINUS}, {'=', '+', SDL_SCANCODE_EQUALS},
++      {'[', '{', SDL_SCANCODE_LEFTBRACKET}, {']', '}', SDL_SCANCODE_RIGHTBRACKET},
++      {'\\', '|', SDL_SCANCODE_BACKSLASH}, {';', ':', SDL_SCANCODE_SEMICOLON},
++      {'\'', '"', SDL_SCANCODE_APOSTROPHE}, {'`', '~', SDL_SCANCODE_GRAVE},
++      {',', '<', SDL_SCANCODE_COMMA}, {'.', '>', SDL_SCANCODE_PERIOD},
++      {'/', '?', SDL_SCANCODE_SLASH}, {' ', ' ', SDL_SCANCODE_SPACE}};
++  for (const char* p = utf8; *p; p++) {
++    const char ch = *p;
++    if (ch >= 'a' && ch <= 'z') {
++      g_typing.push_back({SDL_Scancode(SDL_SCANCODE_A + (ch - 'a')), false});
++    } else if (ch >= 'A' && ch <= 'Z') {
++      g_typing.push_back({SDL_Scancode(SDL_SCANCODE_A + (ch - 'A')), true});
++    } else if (ch == '\n') {
++      g_typing.push_back({SDL_SCANCODE_RETURN, false});
++    } else {
++      for (const auto& e : k)
++        if (ch == e.n || ch == e.s) {
++          g_typing.push_back({e.sc, ch != e.n});
++          break;
++        }
++    }
++  }
++}
++
++void StepTyping() {
++  static bool held = false;
++  static double next = 0;
++  if (!held && g_typing.empty()) return;
++  const double now = SDL_GetTicks() / 1000.0;
++  if (now < next) return;
++  SDL_WindowID id = 0;
++  {
++    std::lock_guard<std::recursive_mutex> l(g_mu);
++    for (auto& [h, w] : g_windows)
++      if (w.sdl && !w.destroyed) id = SDL_GetWindowID(w.sdl);
++  }
++  if (!id) return;
++  auto send = [&](SDL_Scancode sc, bool down) {
++    SDL_Event e{};
++    e.type = down ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP;
++    e.key.scancode = sc;
++    e.key.key = SDL_GetKeyFromScancode(sc, SDL_KMOD_NONE, false);
++    e.key.down = down;
++    e.key.windowID = id;
++    HandleSdlEvent(e);
++  };
++  const TypedKey k = g_typing.front();
++  held = !held;
++  if (held) {
++    if (k.shift) send(SDL_SCANCODE_LSHIFT, true);
++    send(k.sc, true);
++    next = now + 0.08;
++  } else {
++    send(k.sc, false);
++    if (k.shift) send(SDL_SCANCODE_LSHIFT, false);
++    g_typing.pop_front();
++    next = now + 0.05;
++  }
++}
++
++#if defined(__APPLE__) && TARGET_OS_IOS
++// A tap on the screen opens the system's keyboard, another (or Return) closes
++// it. True if the event was the keyboard's: the game gets it as TypedKeys.
++bool ScreenKeyboardEvent(const SDL_Event& e) {
++  if (e.type == SDL_EVENT_FINGER_UP) {
++    SDL_Window* w = SDL_GetWindowFromID(e.tfinger.windowID);
++    if (!w) return false;
++    if (SDL_TextInputActive(w)) {
++      SDL_StopTextInput(w);
++    } else {
++      const SDL_PropertiesID p = SDL_CreateProperties();
++      SDL_SetNumberProperty(p, SDL_PROP_TEXTINPUT_TYPE_NUMBER, SDL_TEXTINPUT_TYPE_TEXT);
++      SDL_SetNumberProperty(p, SDL_PROP_TEXTINPUT_CAPITALIZATION_NUMBER, SDL_CAPITALIZE_NONE);
++      SDL_SetBooleanProperty(p, SDL_PROP_TEXTINPUT_AUTOCORRECT_BOOLEAN, false);
++      SDL_StartTextInputWithProperties(w, p);
++      SDL_DestroyProperties(p);
++    }
++    return true;
++  }
++  if (e.type == SDL_EVENT_TEXT_INPUT) {
++    SDL_Window* w = SDL_GetWindowFromID(e.text.windowID);
++    if (w && SDL_ScreenKeyboardShown(w)) TypeText(e.text.text);
++    return true;
++  }
++  if (e.type == SDL_EVENT_KEY_DOWN || e.type == SDL_EVENT_KEY_UP) {
++    SDL_Window* w = SDL_GetWindowFromID(e.key.windowID);
++    if (!w || !SDL_ScreenKeyboardShown(w)) return false;
++    // Its keys go down and up at once: held like the typed ones instead.
++    if (e.type == SDL_EVENT_KEY_DOWN) {
++      g_typing.push_back({e.key.scancode, false});
++      if (e.key.scancode == SDL_SCANCODE_RETURN) SDL_StopTextInput(w);
++    }
++    return true;
++  }
++  return false;
++}
++#endif
++
+ // Test hook: <ID>_INPUT_LIVE=<file> is read while the game runs: lines
+ // appended to it act at once, for driving a game interactively from
+ // outside:
+ //   key <SDL scancode name> [seconds]   held for that long (default 0.08)
+ //   pad <SDL gamepad button> [seconds]  the test pad (<ID>_TEST_PAD)
+ //   stick <SDL gamepad axis> <-1..1> [seconds]  (default 0.5, y down)
++//   text <characters>                   typed key by key (as an on-screen keyboard)
+ //   shot <path>                         save the next presented frame (BMP)
+ void InjectLiveInput() {
+   static const char* path = Env("INPUT_LIVE");
+@@ -1230,6 +1343,9 @@
+       const float v = std::clamp(float(std::atof(b)), -1.0f, 1.0f);
+       if (g_test_pad_hooks.axis) g_test_pad_hooks.axis(ax, int16_t(v * 32767.0f));
+       pad_releases.push_back({now + (*hold ? std::atof(hold) : 0.5), -1 - int(ax)});
++    } else if (c == "text" && k >= 2) {
++      line[n - 1] = 0;
++      TypeText(line + 5);
+     } else if (c == "shot" && k >= 2) {
+       hle::RequestShot(a);
+     } else if (k >= 1) {
+@@ -1325,6 +1441,9 @@
+                          e.type == SDL_EVENT_WINDOW_FOCUS_LOST ||
+                          e.type == SDL_EVENT_WINDOW_MOUSE_LEAVE))
+       continue;
++#if defined(__APPLE__) && TARGET_OS_IOS
++    if (ScreenKeyboardEvent(e)) continue;
++#endif
+     RecordInput(e);
+     DeliverHostEvent(e);
+   }
+@@ -1338,6 +1457,7 @@
+   InjectTestFocus();
+   InjectTestInput();
+   InjectLiveInput();
++  StepTyping();
+   WatchdogHeartbeat();
+ }
+ 
+diff -ruN a/src/runtime/platform.h b/src/runtime/platform.h
+--- a/src/runtime/platform.h	2026-12-24 12:23:48.055749700 +0000
++++ b/src/runtime/platform.h	2026-12-24 17:33:40.059134017 +0000
+@@ -30,6 +30,10 @@
+ #endif
+ }
+ 
++// Called after each translated shader is made, on the thread that made it (a
++// front end may show progress: some games make them all before frame one).
++inline void (*g_shader_created)() = nullptr;
++
+ // Per-user data under $HOME (without XDG_DATA_HOME), with a trailing '/'.
+ #if defined(__APPLE__)
+ inline constexpr const char* kUserDataDir = "/Library/Application Support/";
