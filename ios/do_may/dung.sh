@@ -57,7 +57,7 @@ print(d[-1]) if d else sys.exit('Không có iPhone giả lập')")"
         pgrep -x DSDoMay > /dev/null || break
       done
       sap=$((sap + 1)); echo "--- app dừng, các dòng cuối:"; tail -4 "$kq" || true
-      sleep 5; f="$(ls -t ~/Library/Logs/DiagnosticReports/DSDoMay*.ips 2>/dev/null | head -1)"
+      sleep 5; f="$(ls -t ~/Library/Logs/DiagnosticReports/DSDoMay*.ips 2>/dev/null | head -1 || true)"
       [ -n "$f" ] && python3 - "$f" <<'PY'
 import json, sys
 d = json.loads(open(sys.argv[1]).read().split("\n", 1)[1])
