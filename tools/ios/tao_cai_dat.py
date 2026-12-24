@@ -24,6 +24,12 @@ BANG = [
         ("khung_cho", "Số khung hình gối đầu", 1, [
             ("4", ""), ("2 (bớt trễ)", "RECOMP_FRAMES_IN_FLIGHT=2"), ("3", "RECOMP_FRAMES_IN_FLIGHT=3")]),
     ]),
+    ("Nhịp khung hình", "Khi máy không vẽ kịp 30 khung/giây. Có tác dụng sau khi mở lại game.", [
+        # Cách 1 mới có từ bản 0.8, xem game/nhip_khung.cpp.
+        ("nhip", "Khi vẽ không kịp", 1, [
+            ("Như bản gốc (rơi xuống 15 FPS)", "DARKSOULS_NHIP=0"), ("Giữ tốc độ, bớt mất khung", ""),
+            ("Không bỏ khung, game chậm lại", "DARKSOULS_NHIP=2")]),
+    ]),
     ("Đo chỗ nghẽn", "Ghi vào ds_log.txt trong thư mục của app. Có tác dụng sau khi mở lại game.", [
         ("ghi_do", "Ghi FPS, GPU, RAM mỗi 10 giây", 1, [("Tắt", ""), ("Bật", "DARKSOULS_FPS_REPORT=10")]),
         ("ghi_khung", "Ghi từng khung hình chậm", 1, [("Tắt", ""), ("Bật", "DARKSOULS_HITCH=50")]),

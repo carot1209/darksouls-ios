@@ -102,6 +102,36 @@
 		</dict>
 		<dict>
 			<key>FooterText</key>
+			<string>Khi máy không vẽ kịp 30 khung/giây. Có tác dụng sau khi mở lại game.</string>
+			<key>Title</key>
+			<string>Nhịp khung hình</string>
+			<key>Type</key>
+			<string>PSGroupSpecifier</string>
+		</dict>
+		<dict>
+			<key>DefaultValue</key>
+			<integer>1</integer>
+			<key>Key</key>
+			<string>nhip</string>
+			<key>Title</key>
+			<string>Khi vẽ không kịp</string>
+			<key>Titles</key>
+			<array>
+				<string>Như bản gốc (rơi xuống 15 FPS)</string>
+				<string>Giữ tốc độ, bớt mất khung</string>
+				<string>Không bỏ khung, game chậm lại</string>
+			</array>
+			<key>Type</key>
+			<string>PSMultiValueSpecifier</string>
+			<key>Values</key>
+			<array>
+				<integer>0</integer>
+				<integer>1</integer>
+				<integer>2</integer>
+			</array>
+		</dict>
+		<dict>
+			<key>FooterText</key>
 			<string>Ghi vào ds_log.txt trong thư mục của app. Có tác dụng sau khi mở lại game.</string>
 			<key>Title</key>
 			<string>Đo chỗ nghẽn</string>

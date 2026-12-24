@@ -1,0 +1,1450 @@
+diff -ruN a/src/runtime/lifted.h b/src/runtime/lifted.h
+--- a/src/runtime/lifted.h	2026-12-24 19:24:59.000000000 +0000
++++ b/src/runtime/lifted.h	2026-12-24 20:21:51.861515253 +0000
+@@ -661,6 +661,9 @@
+ // The lifter's --optnone-x87-over: a function clang's optimiser would take
+ // far too long over.
+ #define LIFT_OPTNONE __attribute__((optnone))
++// --x87-fast: the slow form of an x87 run, in a function of its own so that
++// it costs the lifted function around it one call on a cold path.
++#define LIFT_SLOW [[gnu::noinline, gnu::cold]]
+ 
+ // Register/flag caching. Lifted functions keep guest registers in locals
+ // (which nothing can alias) and write them back before anything that may
+diff -ruN a/src/runtime/mmx.h b/src/runtime/mmx.h
+--- a/src/runtime/mmx.h	2026-12-24 19:24:59.000000000 +0000
++++ b/src/runtime/mmx.h	2026-12-24 20:21:51.829521334 +0000
+@@ -24,6 +24,7 @@
+ }
+ // The x87-to-MMX transition at the start of every MMX instruction but EMMS.
+ inline void Enter(Ctx& c) {
++  if (c.fpu.dbl) x87::Normalize(c.fpu);
+   c.fpu.top = 0;
+   c.fpu.empty = 0;
+ }
+diff -ruN a/src/runtime/sse.h b/src/runtime/sse.h
+--- a/src/runtime/sse.h	2026-12-24 19:24:59.000000000 +0000
++++ b/src/runtime/sse.h	2026-12-24 20:21:51.829915074 +0000
+@@ -320,7 +320,14 @@
+       (dbl ? fast::Arith<true>(op, lanes, d, s) : fast::Arith<false>(op, lanes, d, s)))
+     [[likely]] return;
+ #ifdef RECOMP_SSE_HOST
+-  if (fast::FtzDazMxcsr(c.mxcsr) && ArithFtzFor(c, op, dbl, lanes, d, s)) return;
++  if (fast::FtzDazMxcsr(c.mxcsr)) {
++    Xmm t = d;  // copies: d and s are the function's XMM locals (see above)
++    const Xmm u = s;
++    if (ArithFtzFor(c, op, dbl, lanes, t, u)) {
++      d = t;
++      return;
++    }
++  }
+ #endif
+   d = ArithModel(c, op, dbl, lanes, d, s, va);
+ }
+@@ -344,7 +351,10 @@
+     return;
+   }
+   if (pred < 8 && fast::FtzDazMxcsr(c.mxcsr)) {
+-    CmpDaz(c, dbl, lanes, d, s, pred);
++    Xmm t = d;
++    const Xmm u = s;
++    CmpDaz(c, dbl, lanes, t, u, pred);
++    d = t;
+     return;
+   }
+ #endif
+@@ -406,7 +416,10 @@
+     return;
+   }
+   if (fast::FtzDazMxcsr(c.mxcsr)) {
+-    SqrtDaz(c, dbl, lanes, d, s);
++    Xmm t = d;
++    const Xmm u = s;
++    SqrtDaz(c, dbl, lanes, t, u);
++    d = t;
+     return;
+   }
+ #endif
+@@ -478,7 +491,10 @@
+     return;
+   }
+   if (fast::FtzDazMxcsr(c.mxcsr)) {
+-    MinMaxDaz(c, max, dbl, lanes, d, s);
++    Xmm t = d;
++    const Xmm u = s;
++    MinMaxDaz(c, max, dbl, lanes, t, u);
++    d = t;
+     return;
+   }
+ #endif
+@@ -510,7 +526,14 @@
+     d = r;
+     return;
+   }
+-  if (fast::FtzDazMxcsr(c.mxcsr) && CvtFloatFtzDaz(c, to_dbl, lanes, d, s)) return;
++  if (fast::FtzDazMxcsr(c.mxcsr)) {
++    Xmm t = d;
++    const Xmm u = s;
++    if (CvtFloatFtzDaz(c, to_dbl, lanes, t, u)) {
++      d = t;
++      return;
++    }
++  }
+ #endif
+   d = CvtFloatModel(c, to_dbl, lanes, d, s, va);
+ }
+diff -ruN a/src/runtime/x87.cpp b/src/runtime/x87.cpp
+--- a/src/runtime/x87.cpp	2026-12-24 19:24:59.000000000 +0000
++++ b/src/runtime/x87.cpp	2026-12-24 20:21:51.827992601 +0000
+@@ -670,10 +670,16 @@
+ void SetEmpty(State& s, int p, bool empty) {
+   s.empty = static_cast<uint8_t>((s.empty & ~(1u << p)) | (unsigned(empty) << p));
+ }
+-F80 Get(const State& s, int i) { return s.r[Phys(s, i)]; }
++F80 Reg(const State& s, int p) {
++  if (!((s.dbl >> p) & 1)) return s.r[p];
++  bool den;
++  return FromF64(s.r[p].sig, &den);
++}
++F80 Get(const State& s, int i) { return Reg(s, Phys(s, i)); }
+ void Put(State& s, int i, F80 v) {
+   int p = Phys(s, i);
+   s.r[p] = v;
++  s.dbl = static_cast<uint8_t>(s.dbl & ~(1u << p));
+   SetEmpty(s, p, false);
+ }
+ void SetC1(State& s, bool on) {
+@@ -1310,15 +1316,36 @@
+ 
+ // --- state -----------------------------------------------------------
+ 
++namespace {
++// State::mode, after every change of the control word.
++void SetMode(State& s) {
++  uint32_t m = 0;
++  if (run::g_enabled && (s.cw & kExceptionMask) == kExceptionMask) {
++    m = run::kRun;
++    const uint32_t pc = (s.cw >> 8) & 3;
++    if (run::g_doubles && !(s.cw & 0x0C00u) && (pc == 0 || pc == 2))
++      m |= run::kNear | (pc == 0 ? run::kP24 : 0);
++  }
++  s.mode = static_cast<uint8_t>(m >> 24);
++}
++}  // namespace
++
+ void Init(State& s) {
+   s.cw = 0x037F;
+   s.sw = 0;
+   s.empty = 0xFF;
+   s.top = 0;
++  s.dbl = 0;
++  SetMode(s);
+   s.fip = s.fdp = 0;
+   s.fop = 0;
+ }
+ 
++void Normalize(State& s) {
++  for (int p = 0; p < 8; ++p) s.r[p] = Reg(s, p);
++  s.dbl = 0;
++}
++
+ uint16_t StatusWord(const State& s) { return run::StatusWordOf(s.sw, s.top, s.cw); }
+ 
+ uint16_t ControlWord(const State& s) { return static_cast<uint16_t>(s.cw); }
+@@ -1327,6 +1354,7 @@
+   Wait(s);
+   // Bits 13-15 read back as 0 and bit 6 as 1; bit 12 (IC) is kept.
+   s.cw = static_cast<uint16_t>((cw & 0x1F3F) | 0x0040);
++  SetMode(s);
+ }
+ 
+ void ClearExceptions(State& s) {
+@@ -1336,7 +1364,7 @@
+ uint16_t TagWord(const State& s) {
+   uint32_t tw = 0;
+   for (int p = 0; p < 8; ++p)
+-    tw |= (EmptyPhys(s, p) ? 3u : run::Tag(run::ToV(s.r[p]))) << (2 * p);
++    tw |= (EmptyPhys(s, p) ? 3u : run::Tag(run::ToV(Reg(s, p)))) << (2 * p);
+   return static_cast<uint16_t>(tw);
+ }
+ 
+@@ -2439,6 +2467,7 @@
+ 
+ void ReadEnv(State& s, const uint8_t* in) {
+   s.cw = static_cast<uint16_t>((Get16(in + 0) & 0x1F3F) | 0x0040);
++  SetMode(s);
+   uint16_t sw = Get16(in + 4);
+   s.top = (sw >> 11) & 7;
+   s.sw = static_cast<uint16_t>(sw & ~(kTopMask | kES | kBusy));
+@@ -2457,6 +2486,7 @@
+ void StoreEnv(State& s, uint8_t out[28]) {
+   WriteEnv(s, out);
+   s.cw |= kExceptionMask;
++  SetMode(s);
+ }
+ 
+ void LoadEnv(State& s, const uint8_t in[28]) {
+@@ -2484,6 +2514,7 @@
+     v.se = Get16(in + 28 + 10 * i + 8);
+     s.r[(top + i) & 7] = v;
+   }
++  s.dbl = 0;
+   ReadEnv(s, in);
+ }
+ 
+@@ -2589,6 +2620,46 @@
+ SV StoreI32(uint32_t cw, V v) { return Pack(StoreIntValue(cw, ToF80(v), INT32_MIN, INT32_MAX)); }
+ SV StoreI64(uint32_t cw, V v) { return Pack(StoreIntValue(cw, ToF80(v), INT64_MIN, INT64_MAX)); }
+ 
++namespace {
++uint64_t g_fix[4];
++void Count(int k) { __atomic_fetch_add(&g_fix[k], 1, __ATOMIC_RELAXED); }
++}  // namespace
++
++FixCounts TakeFixCounts() {
++  uint64_t v[4];
++  for (int k = 0; k < 4; ++k) v[k] = __atomic_exchange_n(&g_fix[k], 0, __ATOMIC_RELAXED);
++  return {v[0], v[1], v[2], v[3]};
++}
++
++uint32_t Fix(State& s, uint32_t mask, uint32_t want, bool exact) {
++  if ((s.et ^ want) & mask & 0xFF000000u) {
++    Count(2);
++    return ~want;
++  }
++  const uint32_t top = want & 7;
++  if ((mask & 7) && s.top != top) {
++    const uint32_t d = (top - s.top) & 7;
++    F80 r[8];
++    for (uint32_t p = 0; p < 8; ++p) r[(p + d) & 7] = s.r[p];
++    std::memcpy(s.r, r, sizeof r);
++    s.empty = static_cast<uint8_t>(Rotl8(s.empty, d));
++    s.dbl = static_cast<uint8_t>(Rotl8(s.dbl, d));
++    s.top = static_cast<uint8_t>(top);
++    Count(0);
++  }
++  const uint32_t need = (want >> 16) & 0xFF & ~uint32_t(s.dbl) & ~uint32_t(s.empty);
++  for (int p = 0; p < 8; ++p) {
++    if (!((need >> p) & 1)) continue;
++    const Stored d = StoreFloat(0x037F, s.r[p], false);
++    if (exact && d.flags) continue;
++    s.r[p].sig = d.bits;
++    s.dbl = static_cast<uint8_t>(s.dbl | 1u << p);
++    Count(1);
++  }
++  if ((s.et & mask) != want) Count(3);
++  return s.et;
++}
++
+ uint32_t Compare(V a, V b, bool quiet) { return Compared(ToF80(a), ToF80(b), quiet, false); }
+ uint32_t CompareF32(V av, uint32_t bits) {
+   F80 a = ToF80(av);
+diff -ruN a/src/runtime/x87.h b/src/runtime/x87.h
+--- a/src/runtime/x87.h	2026-12-24 19:24:59.000000000 +0000
++++ b/src/runtime/x87.h	2026-12-24 20:21:51.827126267 +0000
+@@ -46,18 +46,32 @@
+ };
+ 
+ struct State {
+-  F80 r[8];        // physical registers R0..R7
++  // Physical registers R0..R7. Where bit p of `dbl` is set, r[p].sig holds
++  // the register as the bits of a host double (fast runs, below); r[p].se
++  // means nothing then.
++  F80 r[8];
+   // Control word, 16 bits in a field of its own: lifted runs store sw,
+   // empty and top at their end and read cw at the start of the next, and
+   // a load of cw widened over sw would miss store forwarding.
+   uint32_t cw;
+   uint16_t sw;     // status word, TOP field (bits 11-13) kept in `top`
++  uint16_t sw_pad;
+   // Bit p set: physical register p is empty (tag 11). The other tags (00
+   // valid, 01 zero, 10 special) always equal the class of the contents
+   // (every write sets it; FLDENV/FRSTOR keep only "empty"), so
+   // TagWord() derives them.
+-  uint8_t empty;
+-  uint8_t top;     // 0..7
++  // The four bytes are one word, `et`, so that a fast run checks what it
++  // needs of them with one load and one compare, and stores them with one
++  // store.
++  union {
++    uint32_t et;
++    struct {
++      uint8_t top;    // 0..7
++      uint8_t empty;
++      uint8_t dbl;    // bit p set: physical register p holds a double
++      uint8_t mode;   // what fast runs may do under cw (run::kRun...)
++    };
++  };
+   bool unmasked_fault;  // an unmasked exception was raised (see above)
+   // Last instruction / operand pointers: zeroed by finit and only carried
+   // through fnstenv/fldenv and fnsave/frstor (no game code inspects them).
+@@ -82,6 +96,7 @@
+ 
+ // --- state -----------------------------------------------------------
+ void Init(State& s);              // FNINIT: cw 0x037F, sw 0, all empty
++void Normalize(State& s);         // every register back to F80 form (dbl = 0)
+ uint16_t StatusWord(const State& s);  // FNSTSW: sw with TOP merged in
+ uint16_t ControlWord(const State& s);
+ void SetControlWord(State& s, uint16_t cw);  // FLDCW
+@@ -845,6 +860,107 @@
+   return (e & Rotl8(valid, t)) == 0 && (e & m) == m;
+ }
+ 
++// --- fast runs (recomp_lift --x87-fast) ---
++//
++// The runs above reproduce the x87 to the last status flag, which costs
++// tens of host instructions per x87 one. A fast run is the plain version a
++// game needs: registers in host doubles, the host's arithmetic, C3/C2/C0
++// from compares, and no exception flags or C1 (nothing reads them). What
++// it keeps:
++// - PC=53, RC=nearest: the same bits as the x87 for every operand and
++//   result in binary64's normal range (a sum, product, quotient or root
++//   rounded once to 53 bits is the same number on both). Beyond it the
++//   x87 has 15 exponent bits where a double has 11.
++// - PC=24, RC=nearest: each result rounded again to 24 bits (R24), which
++//   for operands of 24 bits is one correct rounding (53 >= 2 * 24 + 2).
++//   Results a float cannot hold keep the double: larger than FLT_MAX or
++//   smaller than FLT_MIN they stay finite and non-zero, as on the x87.
++// - Any other control word: the run's slow form, instruction by
++//   instruction on the exact model (as when a stack fault is due).
++// FBLD, m80 and FILD m64 are never in a fast run: they need the 64-bit
++// significand (FILD + FISTP m64 is how some code copies 8 bytes).
++//
++// The registers a run reads must be doubles and the stack where the lifter
++// expects it: the guard is `(et & mask) == want`. Fix brings the state
++// there when it can: it renames the physical registers so that TOP is the
++// expected one (only relative positions matter; FNSTSW's TOP field is the
++// exception, which compiled code never tests) and converts F80 registers.
++inline constexpr uint32_t kRun = 1u << 24;   // exceptions masked, runs enabled
++inline constexpr uint32_t kNear = 2u << 24;  // and RC = nearest with PC = 24 or 53
++inline constexpr uint32_t kP24 = 4u << 24;   // PC = 24
++
++// `et` after bringing the state to the form `mask`/`want` asks for, or a
++// word that fails the guard: the run then takes its slow form. `exact`: a
++// register that no double holds exactly is not converted (FISTP m64).
++uint32_t Fix(State& s, uint32_t mask, uint32_t want, bool exact);
++// How often Fix renamed the registers, converted one, or sent a run to its
++// slow form because of the control word or of anything else.
++struct FixCounts {
++  uint64_t renamed, converted, mode, other;
++};
++FixCounts TakeFixCounts();  // since the last call
++
++[[gnu::always_inline]] inline double LdD(const State& s, unsigned p) {
++  return std::bit_cast<double>(s.r[p].sig);
++}
++[[gnu::always_inline]] inline void StD(State& s, unsigned p, double x) {
++  s.r[p].sig = std::bit_cast<uint64_t>(x);
++}
++[[gnu::always_inline]] inline double F32(uint32_t bits) {
++  return double(std::bit_cast<float>(bits));
++}
++[[gnu::always_inline]] inline double F64(uint64_t bits) { return std::bit_cast<double>(bits); }
++[[gnu::always_inline]] inline uint32_t ToF32(double x) {
++  return std::bit_cast<uint32_t>(float(x));
++}
++[[gnu::always_inline]] inline uint64_t ToF64(double x) { return std::bit_cast<uint64_t>(x); }
++
++[[gnu::always_inline]] inline double R24(double x) {
++  const double m = std::fabs(x);
++  return m >= 0x1p-126 && m <= 0x1.fffffep127 ? double(float(x)) : x;
++}
++// dst op src (Intel operand order) under PC=24 (k24) or PC=53.
++template <bool k24>
++[[gnu::always_inline]] inline double Do(Op op, double dst, double src) {
++  double r;
++  switch (op) {
++    case Op::Add: r = dst + src; break;
++    case Op::Mul: r = dst * src; break;
++    case Op::Sub: r = dst - src; break;
++    case Op::SubR: r = src - dst; break;
++    case Op::Div: r = dst / src; break;
++    default: r = src / dst; break;
++  }
++  return k24 ? R24(r) : r;
++}
++template <bool k24>
++[[gnu::always_inline]] inline double Root(double x) {
++  const double r = std::sqrt(x);
++  return k24 ? R24(r) : r;
++}
++// FCOM family: C3/C2/C0 in their status word positions.
++[[gnu::always_inline]] inline uint32_t Cmp(double a, double b) {
++  uint32_t r = a < b ? 0x0100u : 0u;
++  r = a == b ? 0x4000u : r;
++  return __builtin_isunordered(a, b) ? 0x4500u : r;
++}
++// FIST to an integer of `lim` = 2^(bits-1): RC nearest, or as `cw` has it.
++// NaN and out of range give the indefinite, -lim.
++[[gnu::always_inline]] inline int64_t IstOf(double r, double lim) {
++  return r >= -lim && r < lim ? int64_t(r) : int64_t(-lim);
++}
++[[gnu::always_inline]] inline int64_t IstNear(double x, double lim) {
++  return IstOf(__builtin_roundeven(x), lim);
++}
++[[gnu::always_inline]] inline int64_t IstRc(uint32_t cw, double x, double lim) {
++  switch ((cw >> 10) & 3) {
++    case 0: return IstOf(__builtin_roundeven(x), lim);
++    case 1: return IstOf(std::floor(x), lim);
++    case 2: return IstOf(std::ceil(x), lim);
++    default: return IstOf(std::trunc(x), lim);
++  }
++}
++
+ // The status word FNSTSW reports for sticky `sw` (C bits included), TOP
+ // `top`, under control word `cw` (as StatusWord()).
+ inline uint16_t StatusWordOf(uint32_t sw, uint32_t top, uint32_t cw) {
+diff -ruN a/tests/lift_x87_fast_test.cpp b/tests/lift_x87_fast_test.cpp
+--- a/tests/lift_x87_fast_test.cpp	1970-01-01 00:00:00.000000000 +0000
++++ b/tests/lift_x87_fast_test.cpp	2026-12-24 20:21:51.869940650 +0000
+@@ -0,0 +1,293 @@
++// Oracle test for --x87-fast: the forms and sequences of lift_x87_test,
++// lifted as fast runs (x87.h), next to this machine's FPU. A fast run
++// promises less than the exact model, so this compares less: the stack
++// relative to TOP (Fix renames the physical registers), values as doubles,
++// memory, C3/C2/C0 and the integer side effects; not the exception flags,
++// C1, or a NaN's sign and payload. Operands are what a double (PC=53) or a
++// float (PC=24) holds exactly, as in compiled code; a few states have
++// another control word or too few registers, for the runs' slow forms.
++// x86-64 hosts only; dev-time.
++
++#include <sys/mman.h>
++
++#include <algorithm>
++#include <bit>
++#include <cmath>
++#include <cstdint>
++#include <cstdio>
++#include <cstring>
++#include <map>
++#include <random>
++#include <string>
++
++#include "lift_x87_forms.h"
++#include "runtime/guest_memory.h"
++#include "runtime/lifted.h"
++#include "runtime/x87.h"
++
++namespace recomp {
++uint8_t* g_guest_base = nullptr;
++void Unimplemented(Ctx&, uint32_t va, const char* what) {
++  std::printf("unimplemented %08X %s\n", va, what);
++  std::abort();
++}
++void BadJump(Ctx&, uint32_t from, uint32_t to) {
++  std::printf("bad jump %08X -> %08X\n", from, to);
++  std::abort();
++}
++}  // namespace recomp
++
++namespace {
++
++constexpr uint32_t kMemVa = 0x00200000;    // operand at [eax]
++constexpr uint32_t kStackVa = 0x00300000;  // guest stack (ret pops 4)
++
++using NativeFn = void (*)(void* mem, const void* in, void* out, uint64_t* flags, uint64_t* rax);
++
++// As in lift_x87_test.cpp: frstor [rsi]; <insns>; pushfq...; fnsave.
++NativeFn MakeNative(uint8_t* page, const X87Form& f) {
++  static const uint8_t pre[] = {0x49, 0x89, 0xC9, 0x4D, 0x89, 0xC2, 0x49, 0x89,
++                                0xD3, 0x48, 0x89, 0xF8, 0xDD, 0x26};
++  static const uint8_t post[] = {0x9C, 0x59, 0x49, 0x89, 0x09, 0x49, 0x89,
++                                 0x02, 0x41, 0xDD, 0x33, 0xC3};
++  uint8_t* p = page;
++  std::memcpy(p, pre, sizeof pre);
++  p += sizeof pre;
++  std::memcpy(p, f.bytes, f.len);
++  p += f.len;
++  std::memcpy(p, post, sizeof post);
++  return reinterpret_cast<NativeFn>(page);
++}
++
++double RandomReal(std::mt19937_64& g, bool single) {
++  const double sign = (g() & 1) ? -1.0 : 1.0;
++  double v;
++  switch (g() % 12) {
++    case 0: return sign * 0.0;
++    case 1: return g() % 4 ? 1.0 : sign * HUGE_VAL;
++    case 2: return g() % 4 ? 0.5 : std::nan("");
++    case 3:
++    case 4: return sign * double(g() % 1000);
++    case 5: v = std::ldexp(double(g() % 4096), -8); break;
++    default: v = std::ldexp(double(g() >> 11), int(g() % 41) - 20 - 52);
++  }
++  return sign * (single ? double(float(v)) : v);
++}
++
++void RandomState(std::mt19937_64& g, uint8_t img[108], uint16_t cw, int depth) {
++  std::memset(img, 0, 108);
++  const int top = int(g() % 8);
++  const uint16_t sw = uint16_t(uint16_t(top << 11) | uint16_t(g() & 0x4700));
++  uint16_t tw = 0xFFFF;
++  for (int i = 0; i < 8; i++) {
++    long double v = RandomReal(g, (cw & 0x300) == 0);
++    std::memcpy(img + 28 + i * 10, &v, 10);
++    const int phys = (top + i) & 7;
++    if (i < depth) {
++      const int tag = v == 0 ? 1 : std::isfinite(double(v)) ? 0 : 2;
++      tw = uint16_t((tw & ~(3 << (2 * phys))) | (tag << (2 * phys)));
++    }
++  }
++  std::memcpy(img + 0, &cw, 2);
++  std::memcpy(img + 4, &sw, 2);
++  std::memcpy(img + 8, &tw, 2);
++}
++
++// The operand at [eax] of a form or of every form in a sequence: a double
++// if one of them reads or writes one (its low half is a sane float too:
++// what a float holds leaves only the top bits of it), else floats, else
++// integers. Never a denormal or a huge number, whose results leave the
++// range that a fast run keeps.
++void RandomMem(std::mt19937_64& g, int bytes, bool real, bool single, uint8_t* m) {
++  std::memset(m, 0, 16);
++  if (bytes == 10) {
++    long double v = RandomReal(g, single);
++    std::memcpy(m, &v, 10);
++  } else if (!real) {
++    const int64_t v = int64_t(g() % 200001) - 100000;
++    std::memcpy(m, &v, 8);
++  } else if (bytes == 8) {
++    double v = RandomReal(g, single);
++    std::memcpy(m, &v, 8);
++  } else {
++    float v = float(RandomReal(g, true));
++    std::memcpy(m, &v, 4);
++  }
++}
++
++bool SameReal(double a, double b) {
++  if (std::isnan(a) || std::isnan(b)) return std::isnan(a) && std::isnan(b);
++  return std::bit_cast<uint64_t>(a) == std::bit_cast<uint64_t>(b);
++}
++
++// The st(i) of an FNSAVE image as a double; false if it is empty.
++bool St(const uint8_t* img, int i, double* v, bool* exact) {
++  uint16_t sw, tw;
++  std::memcpy(&sw, img + 4, 2);
++  std::memcpy(&tw, img + 8, 2);
++  const int phys = (((sw >> 11) & 7) + i) & 7;
++  if (((tw >> (2 * phys)) & 3) == 3) return false;
++  long double x = 0;
++  std::memcpy(&x, img + 28 + i * 10, 10);
++  *v = double(x);
++  *exact = std::isnan(x) || (long double)(*v) == x;
++  return true;
++}
++
++bool Has(const std::string& t, std::initializer_list<const char*> names) {
++  for (const char* n : names)
++    if (t.find(n) != std::string::npos) return true;
++  return false;
++}
++
++}  // namespace
++
++int main(int argc, char** argv) {
++  const int trials = argc > 1 ? std::atoi(argv[1]) : 2000;
++  recomp::GuestMemory mem;
++  if (!mem.Reserve()) return 1;
++  recomp::g_guest_base = mem.base();
++  mem.Commit(kMemVa, 0x1000, recomp::Prot::RW);
++  mem.Commit(kStackVa - 0x1000, 0x2000, recomp::Prot::RW);
++  auto* page = static_cast<uint8_t*>(mmap(nullptr, 4096, PROT_READ | PROT_WRITE | PROT_EXEC,
++                                          MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
++  if (page == MAP_FAILED) return 1;
++
++  std::mt19937_64 g(12345);
++  int failed_forms = 0;
++  long checks = 0, wide = 0, faults = 0, overflow = 0;
++  recomp::x87::run::TakeFixCounts();
++  for (int fi = 0; fi < kX87FormCount; fi++) {
++    const X87Form& f = kX87Forms[fi];
++    const std::string text = f.text;
++    const bool approx = Has(text, {"fsin", "fcos", "fptan", "fpatan", "f2xm1", "fyl2x"});
++    // Any memory operand that is not an integer or a control word?
++    bool real = false;
++    for (size_t at = 0; at < text.size();) {
++      size_t end = text.find(';', at);
++      if (end == std::string::npos) end = text.size();
++      const std::string one = text.substr(at, end - at);
++      if (one.find('[') != std::string::npos && !Has(one, {"fi", "fnst", "fldcw"})) real = true;
++      at = end + 1;
++    }
++    NativeFn native = MakeNative(page, f);
++    const bool flags = Has(text, {"comi"}), ax = Has(text, {"fnstsw ax"});
++    int fails = 0;
++    for (int t = 0; t < trials; t++) {
++      const uint64_t r = g();
++      const uint16_t cw = r % 16 == 0 ? uint16_t(0x0C7F) : r % 16 == 1 ? uint16_t(0x037F)
++                          : (r & 256) ? uint16_t(0x027F) : uint16_t(0x007F);
++      const int depth = (r >> 16) % 8 == 0 ? int((r >> 24) % 9) : 5 + int((r >> 24) % 2);
++      uint8_t in[108], hw[108], lf[108], m0[16];
++      RandomState(g, in, cw, depth);
++      RandomMem(g, f.mem_bytes, real, (cw & 0x300) == 0, m0);
++      if (Has(text, {"(copy)"}))
++        for (int i = 0; i < 8; i++) m0[i] = uint8_t(g());
++      if (Has(text, {"fldcw"})) {
++        const uint16_t v = uint16_t(cw ^ ((g() & 3) << 10));
++        std::memcpy(m0, &v, 2);
++      }
++      alignas(16) uint8_t hm[32] = {};
++      std::memcpy(hm, m0, 16);
++      uint64_t hflags = 0, hrax = 0;
++      native(hm, in, hw, &hflags, &hrax);
++      std::memcpy(mem.ptr(kMemVa), m0, 16);
++      std::memset(mem.ptr(kMemVa) + 16, 0, 16);
++      recomp::Ctx c{};
++      recomp::x87::Restore(c.fpu, in);
++      // Half of the time the registers already hold doubles where they can.
++      if (g() & 1) recomp::x87::run::Fix(c.fpu, 0x01FF0000u, 0x01FF0000u, true);
++      c.eax = kMemVa;
++      c.esp = kStackVa;
++      f.fn(c);
++      recomp::x87::Save(c.fpu, lf);
++      checks++;
++
++      uint16_t hs, ls;
++      std::memcpy(&hs, hw + 4, 2);
++      std::memcpy(&ls, lf + 4, 2);
++      if (hs & 0x40) faults++;  // SF: a stack fault, the slow form's case
++      std::string why;
++      if (std::memcmp(hw, lf, 2)) why += " cw";
++      if ((hs ^ ls) & 0x4500) why += " cc";
++      bool beyond = false;  // a value on the way left the double's (float's) range
++      for (int i = 0; i < 8; i++) {
++        double a = 0, b = 0;
++        bool ea = true, eb = true;
++        const bool va = St(hw, i, &a, &ea), vb = St(lf, i, &b, &eb);
++        if (va != vb) { why += " empty" + std::to_string(i); continue; }
++        if (!va) continue;
++        if (!ea) beyond = true;
++        if ((cw & 0x300) == 0 && a != 0 && std::isfinite(a) &&
++            (std::fabs(a) > 0x1.fffffep127 || std::fabs(a) < 0x1p-126)) beyond = true;
++        if (SameReal(a, b)) continue;
++        if (approx && std::fabs(a - b) <= std::ldexp(std::fabs(a), -50)) continue;
++        why += " st" + std::to_string(i);
++      }
++      if (std::memcmp(hm, mem.ptr(kMemVa), 32)) {
++        // NaNs differ in sign and payload; a status word in the fields a
++        // fast run does not keep.
++        bool same = false;
++        const uint8_t* lm = mem.ptr(kMemVa);
++        if (Has(text, {"fnstsw word", "fnstsw ["})) {
++          uint16_t a, b;
++          std::memcpy(&a, hm, 2);
++          std::memcpy(&b, lm, 2);
++          same = !((a ^ b) & 0x4500) && !std::memcmp(hm + 2, lm + 2, 30);
++        }
++        float fa, fb;
++        std::memcpy(&fa, hm, 4);
++        std::memcpy(&fb, lm, 4);
++        if (std::isnan(fa) && std::isnan(fb) && !std::memcmp(hm + 4, lm + 4, 28)) same = true;
++        double da, db;
++        std::memcpy(&da, hm, 8);
++        std::memcpy(&db, lm, 8);
++        if (std::isnan(da) && std::isnan(db) && !std::memcmp(hm + 8, lm + 8, 24)) same = true;
++        if (!same) why += " mem";
++      }
++      if (flags && ((uint32_t(hflags) ^ c.eflags) & 0x45)) why += " eflags";
++      if (ax && ((uint16_t(hrax) ^ uint16_t(c.eax)) & 0x4500)) why += " ax";
++      if (why.empty()) continue;
++      if (beyond) { wide++; continue; }
++      // A run that leaves the stack as it was has no guard: a push onto a
++      // full stack goes unnoticed (compiled code never does one).
++      if ((hs & 0x40) && depth > 4 && (hw[8] | hw[9]) != 0) { overflow++; continue; }
++      if (++fails <= 2) {
++        std::printf("FAIL %s (form %d, e.g. %08X):%s\n", text.c_str(), fi, f.example_va,
++                    why.c_str());
++        auto dump = [](const char* who, const uint8_t* img) {
++          uint16_t w[5];
++          std::memcpy(w, img, 10);
++          std::printf("   %s cw=%04X sw=%04X tw=%04X", who, w[0], w[2], w[4]);
++          for (int i = 0; i < 5; i++) {
++            double v = 0;
++            bool e = false;
++            if (St(img, i, &v, &e)) std::printf(" st%d=%a%s", i, v, e ? "" : "*");
++          }
++          std::printf("\n");
++        };
++        dump("in  ", in);
++        dump("hw  ", hw);
++        dump("lift", lf);
++        std::printf("   mem");
++        for (const uint8_t* m : {m0, hm, mem.ptr(kMemVa)}) {
++          std::printf(" ");
++          for (int i = 0; i < 10; i++) std::printf("%02X", m[i]);
++        }
++        std::printf("\n");
++      }
++    }
++    if (fails) {
++      failed_forms++;
++      std::printf("  -> %s: %d/%d trials differ\n", text.c_str(), fails, trials);
++    }
++  }
++  const auto n = recomp::x87::run::TakeFixCounts();
++  std::printf("%d forms, %ld checks, %d forms failed; %ld results beyond the range, "
++              "%ld stack faults, %ld of them overflows without effect\n",
++              kX87FormCount, checks, failed_forms, wide, faults, overflow);
++  std::printf("Fix: %llu renamed, %llu converted, %llu slow for the control word, %llu slow for "
++              "the stack\n", (unsigned long long)n.renamed, (unsigned long long)n.converted,
++              (unsigned long long)n.mode, (unsigned long long)n.other);
++  return failed_forms ? 1 : 0;
++}
+diff -ruN a/tools/lifter/emit.cpp b/tools/lifter/emit.cpp
+--- a/tools/lifter/emit.cpp	2026-12-24 19:24:59.000000000 +0000
++++ b/tools/lifter/emit.cpp	2026-12-24 20:21:51.860448703 +0000
+@@ -313,6 +313,13 @@
+ // sizes the run (dry) and emits it. Under the control word 0x027F a run
+ // first tries the same instructions on host doubles d<k> (x87.h, "host
+ // doubles"); see EmitX87Run.
++// What a fast run (--x87-fast) asks of the control word, and of Fix.
++struct FastNeeds {
++  bool arith = false;   // rounds to PC: a body for PC=53 and one for PC=24
++  bool near = false;    // rounds with RC (arithmetic, a store to m32)
++  bool exact = false;   // FIST m64: every bit of the register matters
++};
++
+ class X87Sim {
+  public:
+   enum class Slot : uint8_t { Untouched, Valid, Empty };
+@@ -328,6 +335,7 @@
+   std::set<int> loaded;      // slots read from the entry state
+   std::set<int> written;     // slots assigned in the run
+   std::set<int> touched;     // slots whose tag may change
++  std::set<int> floats;      // fast runs: slots known to hold a float exactly
+   int lo = 0, hi = 0;        // slot range seen (at most 8 physical regs)
+ 
+   std::string Var(int k) const { return Fmt("%c%d", prefix_, k + 16); }
+@@ -408,6 +416,11 @@
+   // cannot be done exactly in doubles; *can_fail is set if it was emitted.
+   // False if the instruction has no double form.
+   bool EmitInRunDouble(X87Sim& sim, const std::string& fail, bool* can_fail);
++  // The instruction in a fast run (x87.h, "fast runs") whose TOP is `top` at
++  // its start: `p24` in the body for PC=24, `near` when the run is known to
++  // have RC=nearest. Notes what it needs in *needs. False if a fast run
++  // cannot hold it.
++  bool EmitInFastRun(X87Sim& sim, unsigned top, bool p24, bool near, FastNeeds* needs);
+   // A (U)COMIS fused with the conditional jump `jcc` laid out right after
+   // it (ComiJccExpr knows its condition): the flags as usual, and the jump
+   // on the compare itself while the operands compare in place
+@@ -550,6 +563,15 @@
+     for (int i = 0; i < Nvis(); i++) {
+       if (!IsMem(i)) continue;
+       if (!AddrOk(i)) return false;
++      const auto& a = Op(i).mem;
++      if (p_.wide_addr && !X64() && a.segment != ZYDIS_REGISTER_FS &&
++          a.base != ZYDIS_REGISTER_NONE && a.index == ZYDIS_REGISTER_NONE &&
++          int32_t(a.disp.value) > -0x10000 && int32_t(a.disp.value) < 0x10000) {
++        const int32_t d = a.disp.has_displacement ? int32_t(a.disp.value) : 0;
++        L(Fmt("const uint64_t m%d = uint64_t(%s) %c 0x%Xu;", i, Gpr32Name(a.base), d < 0 ? '-' : '+',
++              unsigned(d < 0 ? -d : d)));
++        continue;
++      }
+       L(Fmt("const %s m%d = %s;", X64() ? "uint64_t" : "uint32_t", i, AddrExpr(i).c_str()));
+     }
+     return true;
+@@ -1571,6 +1593,186 @@
+   }
+ }
+ 
++bool InsnEmitter::EmitInFastRun(X87Sim& sim, unsigned top, bool p24, bool near,
++                                FastNeeds* needs) {
++  if (!IsX87(d_)) {
++    Emit();
++    return true;
++  }
++  if (!PrepareMem()) return false;
++  const auto m = d_.mnemonic;
++  const int mem = MemIndex();
++  const int b = mem >= 0 ? Bytes(mem) : 0;
++  const char* R = "::recomp::x87::run";
++  const char* k24 = p24 ? "true" : "false";
++  // A memory operand as a double: m32 or m64, or a 2- or 4-byte integer.
++  auto real = [&] { return Fmt("%s::F%d(%s)", R, b * 8, RdMem(mem, b).c_str()); };
++  auto integer = [&] { return Fmt("double(int%d_t(%s))", b * 8, RdMem(mem, b).c_str()); };
++  auto pushed = [&](const std::string& v, bool is_float) {
++    const std::string dst = sim.Push();
++    L(dst + " = " + v + ";");
++    is_float ? (void)sim.floats.insert(sim.off) : (void)sim.floats.erase(sim.off);
++    return sim.ok;
++  };
++
++  if (const char* op = X87OpName(m)) {
++    needs->arith = needs->near = true;
++    int dst = 0;
++    std::string x, v;
++    if (mem >= 0) {
++      if (X87Integer(m) ? b != 2 && b != 4 : b != 4 && b != 8) return false;
++      x = sim.Read(0);
++      v = X87Integer(m) ? integer() : real();
++    } else {
++      dst = Nvis() >= 2 ? St(0) : 1;
++      x = sim.Read(dst);
++      v = sim.Read(Nvis() >= 2 ? St(1) : 0);
++    }
++    L(Fmt("%s = %s::Do<%s>(::recomp::x87::Op::%s, %s, %s);", x.c_str(), R, k24, op, x.c_str(),
++          v.c_str()));
++    sim.Write(dst);
++    sim.floats.erase(sim.off + dst);
++    if (X87Pops(m)) sim.Pop();
++    return sim.ok;
++  }
++
++  // A compare's second operand; pops as many registers as the form does.
++  int pops = 0;
++  auto second = [&]() -> std::string {
++    if (mem >= 0) return m == ZYDIS_MNEMONIC_FICOM || m == ZYDIS_MNEMONIC_FICOMP ? integer() : real();
++    const bool both = m == ZYDIS_MNEMONIC_FCOMPP || m == ZYDIS_MNEMONIC_FUCOMPP;
++    return sim.Read(both ? 1 : (Nvis() ? St(Nvis() - 1) : 1));
++  };
++  switch (m) {
++    case ZYDIS_MNEMONIC_FLD: {
++      if (mem < 0) {
++        const bool fl = sim.floats.count(sim.off + St(0));
++        const std::string src = sim.Read(St(0));
++        return pushed(src, fl);
++      }
++      if (b != 4 && b != 8) return false;
++      return pushed(real(), b == 4);
++    }
++    case ZYDIS_MNEMONIC_FILD:
++      if (b != 2 && b != 4) return false;
++      return pushed(integer(), b == 2);
++    case ZYDIS_MNEMONIC_FLD1: return pushed("1.0", true);
++    case ZYDIS_MNEMONIC_FLDZ: return pushed("0.0", true);
++    case ZYDIS_MNEMONIC_FLDPI: return pushed("0x1.921fb54442d18p+1", false);
++    case ZYDIS_MNEMONIC_FLDL2E: return pushed("0x1.71547652b82fep+0", false);
++    case ZYDIS_MNEMONIC_FLDL2T: return pushed("0x1.a934f0979a371p+1", false);
++    case ZYDIS_MNEMONIC_FLDLG2: return pushed("0x1.34413509f79ffp-2", false);
++    case ZYDIS_MNEMONIC_FLDLN2: return pushed("0x1.62e42fefa39efp-1", false);
++    case ZYDIS_MNEMONIC_FST:
++    case ZYDIS_MNEMONIC_FSTP: {
++      const std::string x = sim.Read(0);
++      const bool fl = sim.floats.count(sim.off);
++      if (mem < 0) {
++        const std::string dst = sim.Write(St(0));
++        L(dst + " = " + x + ";");
++        fl ? (void)sim.floats.insert(sim.off + St(0)) : (void)sim.floats.erase(sim.off + St(0));
++      } else {
++        if (b != 4 && b != 8) return false;
++        if (b == 4 && !fl) needs->near = true;
++        L(Fmt("::recomp::lift::Wr<%s>(B, m%d, %s::ToF%d(%s));", MemType(b), mem, R, b * 8,
++              x.c_str()));
++      }
++      if (m == ZYDIS_MNEMONIC_FSTP) sim.Pop();
++      return sim.ok;
++    }
++    case ZYDIS_MNEMONIC_FIST:
++    case ZYDIS_MNEMONIC_FISTP: {
++      if (b != 2 && b != 4 && b != 8) return false;
++      if (b == 8) needs->exact = true;
++      const std::string x = sim.Read(0);
++      const char* lim = b == 2 ? "0x1p15" : b == 4 ? "0x1p31" : "0x1p63";
++      L(near ? Fmt("::recomp::lift::Wr<%s>(B, m%d, %s(%s::IstNear(%s, %s)));", MemType(b), mem,
++                   MemType(b), R, x.c_str(), lim)
++             : Fmt("::recomp::lift::Wr<%s>(B, m%d, %s(%s::IstRc(c.fpu.cw, %s, %s)));", MemType(b),
++                   mem, MemType(b), R, x.c_str(), lim));
++      if (m == ZYDIS_MNEMONIC_FISTP) sim.Pop();
++      return sim.ok;
++    }
++    case ZYDIS_MNEMONIC_FXCH: {
++      const int i = Nvis() ? St(Nvis() - 1) : 1;
++      const std::string a = sim.Read(0), c = sim.Read(i);
++      sim.Write(0);
++      sim.Write(i);
++      if (i != 0) {
++        L(Fmt("const double t = %s; %s = %s; %s = t;", a.c_str(), a.c_str(), c.c_str(), c.c_str()));
++        const bool fa = sim.floats.count(sim.off), fc = sim.floats.count(sim.off + i);
++        fc ? (void)sim.floats.insert(sim.off) : (void)sim.floats.erase(sim.off);
++        fa ? (void)sim.floats.insert(sim.off + i) : (void)sim.floats.erase(sim.off + i);
++      }
++      return sim.ok;
++    }
++    case ZYDIS_MNEMONIC_FCHS:
++    case ZYDIS_MNEMONIC_FABS: {
++      const std::string x = sim.Read(0);
++      sim.Write(0);
++      L(m == ZYDIS_MNEMONIC_FCHS ? Fmt("%s = -%s;", x.c_str(), x.c_str())
++                                 : Fmt("%s = %s::AbsD(%s);", x.c_str(), R, x.c_str()));
++      return sim.ok;
++    }
++    case ZYDIS_MNEMONIC_FSQRT: {
++      needs->arith = needs->near = true;
++      const std::string x = sim.Read(0);
++      L(Fmt("%s = %s::Root<%s>(%s);", x.c_str(), R, k24, x.c_str()));
++      sim.Write(0);
++      sim.floats.erase(sim.off);
++      return sim.ok;
++    }
++    case ZYDIS_MNEMONIC_FCOMPP: case ZYDIS_MNEMONIC_FUCOMPP:
++      pops = 1;
++      [[fallthrough]];
++    case ZYDIS_MNEMONIC_FCOMP: case ZYDIS_MNEMONIC_FUCOMP: case ZYDIS_MNEMONIC_FICOMP:
++      ++pops;
++      [[fallthrough]];
++    case ZYDIS_MNEMONIC_FCOM: case ZYDIS_MNEMONIC_FUCOM: case ZYDIS_MNEMONIC_FICOM:
++    case ZYDIS_MNEMONIC_FTST: {
++      if (mem >= 0 && (m == ZYDIS_MNEMONIC_FICOM || m == ZYDIS_MNEMONIC_FICOMP ? b != 2 && b != 4
++                                                                               : b != 4 && b != 8))
++        return false;
++      const std::string x = sim.Read(0);
++      const std::string y = m == ZYDIS_MNEMONIC_FTST ? "0.0" : second();
++      L(Fmt("rcc = %s::Cmp(%s, %s);", R, x.c_str(), y.c_str()));
++      sim.cc_written = true;
++      while (pops--) sim.Pop();
++      return sim.ok;
++    }
++    case ZYDIS_MNEMONIC_FCOMIP: case ZYDIS_MNEMONIC_FUCOMIP:
++      ++pops;
++      [[fallthrough]];
++    case ZYDIS_MNEMONIC_FCOMI: case ZYDIS_MNEMONIC_FUCOMI: {
++      const std::string x = sim.Read(0);
++      const std::string y = sim.Read(St(Nvis() - 1));
++      L(Fmt("const double p = %s, q = %s; const bool un = __builtin_isunordered(p, q);", x.c_str(),
++            y.c_str()));
++      L("F.zf = un || p == q; F.pf = un; F.cf = un || p < q; F.of = F.sf = F.af = false;");
++      while (pops--) sim.Pop();
++      return sim.ok;
++    }
++    case ZYDIS_MNEMONIC_FNSTSW: {
++      // After a compare of this run, its C3/C2/C0; else the whole word.
++      const unsigned t = (top + unsigned(sim.off)) & 7;
++      const std::string v =
++          sim.cc_written ? Fmt("(rcc | 0x%Xu)", t << 11)
++                         : Fmt("%s::StatusWordOf(c.fpu.sw, %uu, c.fpu.cw)", R, t);
++      L(mem >= 0 ? Fmt("::recomp::lift::Wr<uint16_t>(B, m%d, uint16_t(%s));", mem, v.c_str())
++                 : Fmt("eax = ::recomp::lift::SetLo16(eax, %s);", v.c_str()));
++      return sim.ok;
++    }
++    case ZYDIS_MNEMONIC_FNSTCW:
++      L(Fmt("::recomp::lift::Wr<uint16_t>(B, m%d, uint16_t(c.fpu.cw));", mem));
++      return sim.ok;
++    case ZYDIS_MNEMONIC_FNOP:
++    case ZYDIS_MNEMONIC_FWAIT:
++      return sim.ok;
++    default:
++      return false;
++  }
++}
++
+ // MMX on the x87 register file (runtime/mmx.h).
+ void InsnEmitter::EmitMmx() {
+   const auto m = d_.mnemonic;
+@@ -3327,8 +3529,21 @@
+ 
+ std::string FnName(uint64_t va) { return Fmt("f_%08llX", U(va)); }
+ 
++// The XMM locals X0..X7 that `o` names from `at` on, a bit each.
++static unsigned XmmMask(const std::string& o, size_t at) {
++  unsigned mask = 0;
++  for (size_t p = o.find('X', at); p != std::string::npos; p = o.find('X', p + 1))
++    if (p + 1 < o.size() && o[p + 1] >= '0' && o[p + 1] <= '7' &&
++        (p + 2 >= o.size() || !std::isalnum(uint8_t(o[p + 2])) ) &&
++        (p == 0 || !(std::isalnum(uint8_t(o[p - 1])) || o[p - 1] == '_')))
++      mask |= 1u << (o[p + 1] - '0');
++  return mask;
++}
++
+ void Emitter::EmitFunction(const Function& f, std::string* out,
+                            std::set<uint64_t>* refs, EmitStats* stats) {
++  std::string outlined;  // --x87-fast: the runs' slow forms, to go before it
++  const size_t start = out->size();
+   std::string& o = *out;
+   auto nm = p_.names.find(f.entry);
+   o += "// " + (nm != p_.names.end() ? nm->second : FnName(f.entry)) + "\n";
+@@ -3409,6 +3624,8 @@
+     for (const auto& [va, end] : hooks) cut |= va <= r->second && end > r->first;
+     r = cut ? runs.erase(r) : std::next(r);
+   }
++  std::map<uint64_t, unsigned> tops;
++  if (p_.x87_fast && !runs.empty()) tops = X87Tops(f, stats);
+   uint64_t skip_until = 0;
+   uint64_t fused_jcc = 0;  // a jcc emitted with the (U)COMIS before it
+ 
+@@ -3450,7 +3667,12 @@
+         if (j == last) break;
+       }
+       flags_check(use, kill);
+-      EmitX87Run(f, it, last, &o, refs, stats);
++      if (p_.x87_fast) {
++        auto t = tops.find(in.va);
++        EmitX87FastRun(f, it, last, t == tops.end() ? 0 : t->second, &o, &outlined, refs, stats);
++      } else {
++        EmitX87Run(f, it, last, &o, refs, stats);
++      }
+       it = last;
+     } else {
+       stats->insns++;
+@@ -3514,14 +3736,10 @@
+   o += "}\n\n";
+   if (!p_.x64) {
+     // The XMM registers the body names: only those are loaded and spilled.
+-    unsigned mask = 0;
+-    for (size_t p = o.find('X', xmm_at); p != std::string::npos; p = o.find('X', p + 1))
+-      if (p + 1 < o.size() && o[p + 1] >= '0' && o[p + 1] <= '7' &&
+-          (p + 2 >= o.size() || !std::isalnum(uint8_t(o[p + 2])) ) &&
+-          (p == 0 || !(std::isalnum(uint8_t(o[p - 1])) || o[p - 1] == '_')))
+-        mask |= 1u << (o[p + 1] - '0');
++    const unsigned mask = XmmMask(o, xmm_at);
+     o.insert(xmm_at, Fmt("  constexpr unsigned kLiftXmm = 0x%02Xu;\n  LIFT_XMM_ENTER\n", mask));
+   }
++  if (!outlined.empty()) o.insert(start, outlined);
+ }
+ 
+ // Non-x87 instructions that may sit inside an x87 run: anything straight-
+@@ -3558,7 +3776,10 @@
+       if (Classify(p_, f, in, &t) != Flow::Fall) break;
+       if (IsX87(in.d)) {
+         X87Sim trial = sim;
+-        if (!InsnEmitter(p_, f, in, &scratch, &refs, &st).EmitInRun(trial)) break;
++        FastNeeds needs;
++        InsnEmitter e(p_, f, in, &scratch, &refs, &st);
++        if (!(p_.x87_fast ? e.EmitInFastRun(trial, 0, false, false, &needs) : e.EmitInRun(trial)))
++          break;
+         sim = trial;
+         ++count;
+         last = j;
+@@ -3694,4 +3915,252 @@
+   o += "  }\n  }\n";
+ }
+ 
++// --- fast runs (--x87-fast) ---------------------------------------------------
++
++namespace {
++// How many registers an x87 instruction needs on the stack, and what it
++// adds to it (a pop is -1).
++struct StackUse {
++  int need, delta;
++};
++StackUse StackUseOf(const Insn& in) {
++  if (!in.ok || !IsX87(in.d)) return {0, 0};
++  const auto m = in.d.mnemonic;
++  int deepest = 0;  // the highest st(i) named
++  bool mem = false;
++  for (int i = 0; i < in.d.operand_count_visible; i++) {
++    if (in.ops[i].type == ZYDIS_OPERAND_TYPE_MEMORY) mem = true;
++    if (in.ops[i].type == ZYDIS_OPERAND_TYPE_REGISTER)
++      deepest = std::max(deepest, StIndex(in.ops[i].reg.value));
++  }
++  const int none_named = in.d.operand_count_visible == 0;
++  if (X87OpName(m)) return {mem ? 1 : (none_named ? 2 : deepest + 1), X87Pops(m) ? -1 : 0};
++  if (X87ConstName(m)) return {0, 1};
++  switch (m) {
++    case ZYDIS_MNEMONIC_FLD: return {mem ? 0 : deepest + 1, 1};
++    case ZYDIS_MNEMONIC_FILD: case ZYDIS_MNEMONIC_FBLD: case ZYDIS_MNEMONIC_FDECSTP:
++      return {0, 1};
++    case ZYDIS_MNEMONIC_FST: case ZYDIS_MNEMONIC_FIST: case ZYDIS_MNEMONIC_FCHS:
++    case ZYDIS_MNEMONIC_FABS: case ZYDIS_MNEMONIC_FSQRT: case ZYDIS_MNEMONIC_FSIN:
++    case ZYDIS_MNEMONIC_FCOS: case ZYDIS_MNEMONIC_FRNDINT: case ZYDIS_MNEMONIC_F2XM1:
++    case ZYDIS_MNEMONIC_FTST: case ZYDIS_MNEMONIC_FXAM: case ZYDIS_MNEMONIC_FICOM:
++      return {1, 0};
++    case ZYDIS_MNEMONIC_FSTP: case ZYDIS_MNEMONIC_FISTP: case ZYDIS_MNEMONIC_FISTTP:
++    case ZYDIS_MNEMONIC_FBSTP: case ZYDIS_MNEMONIC_FICOMP:
++      return {1, -1};
++    case ZYDIS_MNEMONIC_FINCSTP: return {0, -1};
++    case ZYDIS_MNEMONIC_FXCH: return {none_named ? 2 : deepest + 1, 0};
++    case ZYDIS_MNEMONIC_FSCALE: case ZYDIS_MNEMONIC_FPREM: case ZYDIS_MNEMONIC_FPREM1:
++      return {2, 0};
++    case ZYDIS_MNEMONIC_FPTAN: case ZYDIS_MNEMONIC_FSINCOS: case ZYDIS_MNEMONIC_FXTRACT:
++      return {1, 1};
++    case ZYDIS_MNEMONIC_FPATAN: case ZYDIS_MNEMONIC_FYL2X: case ZYDIS_MNEMONIC_FYL2XP1:
++      return {2, -1};
++    case ZYDIS_MNEMONIC_FCOM: case ZYDIS_MNEMONIC_FUCOM: case ZYDIS_MNEMONIC_FCOMI:
++    case ZYDIS_MNEMONIC_FUCOMI:
++      return {mem ? 1 : (none_named ? 2 : deepest + 1), 0};
++    case ZYDIS_MNEMONIC_FCOMP: case ZYDIS_MNEMONIC_FUCOMP: case ZYDIS_MNEMONIC_FCOMIP:
++    case ZYDIS_MNEMONIC_FUCOMIP:
++      return {mem ? 1 : (none_named ? 2 : deepest + 1), -1};
++    case ZYDIS_MNEMONIC_FCOMPP: case ZYDIS_MNEMONIC_FUCOMPP: return {2, -2};
++    default:
++      return IsFcmov(m) ? StackUse{deepest + 1, 0} : StackUse{0, 0};
++  }
++}
++}  // namespace
++
++// Compiled code keeps the x87 stack empty across calls but for a float
++// result, so TOP is the same at a point whatever the path: 0 at the entry
++// of a function and one less for every register pushed since. Where a
++// register is read that was never pushed, it came from before: an argument
++// at the entry (CRT intrinsics), a call's result after a call. A wrong
++// guess costs time (x87::run::Fix), not correctness.
++std::map<uint64_t, unsigned> Emitter::X87Tops(const Function& f, EmitStats* stats) const {
++  // Where control goes from `in`, in this function, before a return.
++  auto next = [&](const Insn& in, auto&& go) {
++    uint64_t t = 0;
++    switch (Classify(p_, f, in, &t)) {
++      case Flow::Branch: go(t); [[fallthrough]];
++      case Flow::Fall: go(in.next()); break;
++      case Flow::Jump: go(t); break;
++      case Flow::JumpTable:
++        if (auto jt = p_.jumptables.find(in.va); jt != p_.jumptables.end())
++          for (uint64_t a : jt->second) go(a);
++        break;
++      default: break;
++    }
++  };
++  auto is_call = [](const Insn& in) {
++    return in.ok && in.d.meta.category == ZYDIS_CATEGORY_CALL;
++  };
++  // Registers the code from `va` on reads beyond the `depth` it has, up to
++  // the next call or return.
++  auto lacks = [&](uint64_t va, int depth) {
++    struct At { uint64_t va; int depth, lack; };
++    std::vector<At> todo{{va, depth, 0}};
++    std::set<uint64_t> seen;
++    int worst = 0;
++    while (!todo.empty() && seen.size() < 400) {
++      At a = todo.back();
++      todo.pop_back();
++      auto it = f.insns.find(a.va);
++      if (it == f.insns.end() || !seen.insert(a.va).second) continue;
++      const StackUse u = StackUseOf(it->second);
++      if (u.need > a.depth) {
++        a.lack += u.need - a.depth;
++        a.depth = u.need;
++        worst = std::max(worst, a.lack);
++      }
++      a.depth += u.delta;
++      if (is_call(it->second)) continue;
++      next(it->second, [&](uint64_t t) { todo.push_back({t, a.depth, a.lack}); });
++    }
++    return worst;
++  };
++
++  std::map<uint64_t, int> depth;
++  std::vector<uint64_t> todo;
++  auto reach = [&](uint64_t va, int d) {
++    if (!f.insns.count(va)) return;
++    auto [it, fresh] = depth.try_emplace(va, d);
++    if (fresh) todo.push_back(va);
++    else if (it->second != d) stats->top_conflicts++;
++  };
++  auto run = [&] {
++    while (!todo.empty()) {
++      const uint64_t va = todo.back();
++      todo.pop_back();
++      const Insn& in = f.insns.at(va);
++      int d = depth.at(va) + StackUseOf(in).delta;
++      if (is_call(in)) d += lacks(in.next(), d);
++      next(in, [&](uint64_t t) { reach(t, d); });
++    }
++  };
++  reach(f.entry, lacks(f.entry, 0));
++  run();
++  // Code reached in ways Classify does not see (handlers, setjmp returns).
++  for (uint64_t va : f.labels)
++    if (f.insns.count(va) && !depth.count(va)) {
++      reach(va, lacks(va, 0));
++      run();
++    }
++  std::map<uint64_t, unsigned> tops;
++  for (const auto& [va, d] : depth) tops[va] = unsigned(-d) & 7;
++  return tops;
++}
++
++void Emitter::EmitX87FastRun(const Function& f, std::map<uint64_t, Insn>::const_iterator first,
++                             std::map<uint64_t, Insn>::const_iterator last, unsigned top,
++                             std::string* out, std::string* outlined, std::set<uint64_t>* refs,
++                             EmitStats* stats) const {
++  std::string& o = *out;
++  const auto end = std::next(last);
++  EmitStats unused;
++  auto body = [&](X87Sim& sim, bool p24, bool near, FastNeeds* needs, EmitStats* st) {
++    std::string t;
++    for (auto j = first; j != end; ++j) {
++      const Insn& in = j->second;
++      st->insns++;
++      t += Fmt("  { // %08llX %s\n", U(in.va), dec_.Format(in).c_str());
++      InsnEmitter(p_, f, in, &t, refs, st).EmitInFastRun(sim, top, p24, near, needs);
++      t += "  }\n";
++    }
++    return t;
++  };
++  FastNeeds needs;
++  X87Sim sim('d');
++  body(sim, false, false, &needs, &unused);
++
++  // The guard (mask, want) on State::et, and the bits the run changes in it.
++  auto phys = [&](int k) { return (top + unsigned(k)) & 7; };
++  constexpr uint32_t kEmpty = 1u << 8, kDbl = 1u << 16, kRun = 1u << 24, kNear = 2u << 24;
++  uint32_t mask = 0, want = 0, clear = 0, set = 0;
++  bool state = sim.off != 0 || !sim.loaded.empty();
++  for (int k : sim.touched) state |= sim.slots.at(k) == X87Sim::Slot::Valid;
++  if (state) {
++    mask = 7 | kRun;
++    want = top | kRun;
++    for (int k : sim.loaded) {
++      mask |= (kEmpty | kDbl) << phys(k);
++      want |= kDbl << phys(k);
++    }
++    for (int k = 0; k < 8; k++)
++      if ((sim.need_empty >> k) & 1) {
++        mask |= kEmpty << phys(k);
++        want |= kEmpty << phys(k);
++      }
++    for (int k : sim.touched) {
++      const bool empty = sim.slots.at(k) == X87Sim::Slot::Empty;
++      const bool was_empty = (sim.need_empty >> (k & 7)) & 1, was_valid = sim.loaded.count(k);
++      if (empty ? !was_empty : !was_valid) {
++        clear |= kEmpty << phys(k);
++        if (empty) set |= kEmpty << phys(k);
++      }
++      if (!empty && sim.written.count(k) && !was_valid) {
++        clear |= kDbl << phys(k);
++        set |= kDbl << phys(k);
++      }
++    }
++    if (sim.off & 7) {
++      clear |= 7;
++      set |= (top + unsigned(sim.off)) & 7;
++    }
++  }
++  if (needs.near) {
++    mask |= kRun | kNear;
++    want |= kRun | kNear;
++  }
++
++  stats->fast_runs++;
++  stats->free_runs += !mask;
++  o += Fmt("  { // x87 run %08llX..%08llX\n", U(first->first), U(last->first));
++  if (mask) {
++    o += "  uint32_t w = c.fpu.et;\n";
++    if (state)
++      o += Fmt("  if ((w & 0x%Xu) != 0x%Xu) [[unlikely]] w = ::recomp::x87::run::Fix(c.fpu, "
++               "0x%Xu, 0x%Xu, %s);\n", mask, want, mask, want, needs.exact ? "true" : "false");
++    o += Fmt("  if ((w & 0x%Xu) == 0x%Xu) [[likely]] {\n", mask, want);
++  } else {
++    o += "  {\n";
++  }
++  for (int k = sim.lo; k <= sim.hi; ++k)
++    if (sim.loaded.count(k))
++      o += Fmt("  double %s = ::recomp::x87::run::LdD(c.fpu, %u);\n", sim.Var(k).c_str(), phys(k));
++    else if (sim.written.count(k))
++      o += Fmt("  double %s;\n", sim.Var(k).c_str());
++  if (sim.cc_written) o += "  uint32_t rcc = 0;\n";
++  X87Sim s53('d'), s24('d');
++  if (needs.arith) {
++    o += "  if (w & ::recomp::x87::run::kP24) {\n";
++    o += body(s24, true, true, &needs, &unused);
++    o += "  } else {\n";
++    o += body(s53, false, true, &needs, stats);
++    o += "  }\n";
++  } else {
++    o += body(s53, false, needs.near, &needs, stats);
++  }
++  for (int k : sim.touched)
++    if (sim.written.count(k) && sim.slots.at(k) == X87Sim::Slot::Valid)
++      o += Fmt("  ::recomp::x87::run::StD(c.fpu, %u, %s);\n", phys(k), sim.Var(k).c_str());
++  if (clear) o += Fmt("  c.fpu.et = (w & 0x%Xu) | 0x%Xu;\n", ~clear, set);
++  if (sim.cc_written) o += "  c.fpu.sw = uint16_t((c.fpu.sw & ~0x4700u) | rcc);\n";
++  if (!mask) {
++    o += "  }\n  }\n";
++    return;
++  }
++  // The slow form: the exact model, instruction by instruction.
++  const std::string name = Fmt("slow_%08llX_%08llX", U(f.entry), U(first->first));
++  o += Fmt("  } else {\n  LIFT_SPILL; %s(c); LIFT_RELOAD;\n  }\n  }\n", name.c_str());
++  std::string slow;
++  for (auto j = first; j != end; ++j) {
++    slow += Fmt("  { // %08llX %s\n", U(j->first), dec_.Format(j->second).c_str());
++    InsnEmitter(p_, f, j->second, &slow, refs, &unused).Emit();
++    slow += "  }\n";
++  }
++  *outlined += Fmt("LIFT_SLOW static void %s(::recomp::Ctx& c) {\n  LIFT_ENTER\n", name.c_str());
++  if (!p_.x64)
++    *outlined += Fmt("  constexpr unsigned kLiftXmm = 0x%02Xu;\n  LIFT_XMM_ENTER\n", XmmMask(slow, 0));
++  *outlined += slow + "  LIFT_SPILL;\n}\n";
++}
++
+ }  // namespace lifter
+diff -ruN a/tools/lifter/emit.h b/tools/lifter/emit.h
+--- a/tools/lifter/emit.h	2026-12-24 19:24:59.000000000 +0000
++++ b/tools/lifter/emit.h	2026-12-24 20:21:51.857956398 +0000
+@@ -15,6 +15,9 @@
+ struct EmitStats {
+   uint64_t insns = 0;
+   uint64_t optnone = 0;  // functions compiled without optimisation (--optnone-x87-over)
++  uint64_t fast_runs = 0;    // --x87-fast: runs, those needing no guard, and
++  uint64_t free_runs = 0;    // instructions two paths reach with another TOP
++  uint64_t top_conflicts = 0;
+   std::map<std::string, uint64_t> unimplemented;  // mnemonic -> count
+ };
+ 
+@@ -35,6 +38,14 @@
+   void EmitX87Run(const Function& f, std::map<uint64_t, Insn>::const_iterator first,
+                   std::map<uint64_t, Insn>::const_iterator last, std::string* out,
+                   std::set<uint64_t>* refs, EmitStats* stats) const;
++  // --x87-fast: the TOP expected at each instruction, and a run on host
++  // doubles. A run's slow form is a function of its own, appended to
++  // `outlined`, which goes before the function being emitted.
++  std::map<uint64_t, unsigned> X87Tops(const Function& f, EmitStats* stats) const;
++  void EmitX87FastRun(const Function& f, std::map<uint64_t, Insn>::const_iterator first,
++                      std::map<uint64_t, Insn>::const_iterator last, unsigned top,
++                      std::string* out, std::string* outlined, std::set<uint64_t>* refs,
++                      EmitStats* stats) const;
+   const Program& p_;
+   const Decoder& dec_;
+ };
+diff -ruN a/tools/lifter/main.cpp b/tools/lifter/main.cpp
+--- a/tools/lifter/main.cpp	2026-12-24 19:24:59.000000000 +0000
++++ b/tools/lifter/main.cpp	2026-12-24 20:21:51.857691656 +0000
+@@ -108,6 +108,7 @@
+   std::string outdir = "generated";
+   uint64_t per_file = 12000;
+   uint64_t optnone_x87_over = 0;
++  bool x87_fast = false, wide_addr = false;
+   bool stack_flow = false;
+   std::string entries_out;     // --entries-out FILE: the entry points found, and how
+   bool discover_only = false;  // --discover-only: stop there
+@@ -128,6 +129,8 @@
+     else if (a == "--out") outdir = val();
+     else if (a == "--insns-per-file") per_file = std::stoull(val());
+     else if (a == "--optnone-x87-over") optnone_x87_over = std::stoull(val());
++    else if (a == "--x87-fast") x87_fast = true;
++    else if (a == "--wide-addr") wide_addr = true;
+     else if (a == "--dump") dump = std::stoull(val(), nullptr, 16);
+     else if (a == "--all-flags") all_flags = true;
+     else if (a == "--flags-check") flags_check = true;
+@@ -177,6 +180,8 @@
+ 
+   lifter::Program p;
+   p.optnone_x87_over = optnone_x87_over;
++  p.x87_fast = x87_fast;
++  p.wide_addr = wide_addr;
+   p.stack_flow = stack_flow;
+   std::string err;
+   for (const ModuleArgs& m : mods) {
+@@ -646,6 +651,10 @@
+   std::printf("instructions: %llu, unimplemented sites: %llu, files: %zu\n",
+               (unsigned long long)stats.insns, (unsigned long long)unimpl,
+               files.size());
++  if (x87_fast)
++    std::printf("%llu fast x87 runs (%llu without a guard), %llu points reached with two TOPs\n",
++                (unsigned long long)stats.fast_runs, (unsigned long long)stats.free_runs,
++                (unsigned long long)stats.top_conflicts);
+   if (stats.optnone)
+     std::printf("compiled without optimisation (over %llu x87 instructions): %llu functions\n",
+                 (unsigned long long)optnone_x87_over, (unsigned long long)stats.optnone);
+diff -ruN a/tools/lifter/program.h b/tools/lifter/program.h
+--- a/tools/lifter/program.h	2026-12-24 19:24:59.000000000 +0000
++++ b/tools/lifter/program.h	2026-12-24 20:21:51.857360056 +0000
+@@ -85,6 +85,13 @@
+   // to compile, nearly all of it in CorrelatedValuePropagation. Size alone
+   // is no measure; integer code three times as long compiles in seconds.
+   uint64_t optnone_x87_over = 0;
++  // --x87-fast: x87 runs on host doubles alone, without the flags nothing
++  // reads (x87.h, "fast runs"), instead of the bit-exact ones.
++  bool x87_fast = false;
++  // --wide-addr: [reg + small displacement] is computed in 64 bits, one
++  // host addressing mode, instead of wrapping at 4 GB. Only an operand
++  // within 64 KB of either end of the address space could tell.
++  bool wide_addr = false;
+   // --stack-flow: control flow through the stack, as code protectors
+   // obfuscate it (push X; ret to jump, push X; jmp F to call F and go on at
+   // X, an address chosen by cmov before a ret). Each function keeps the
+diff -ruN a/tools/lifter/x87test.cpp b/tools/lifter/x87test.cpp
+--- a/tools/lifter/x87test.cpp	2026-12-24 19:24:59.000000000 +0000
++++ b/tools/lifter/x87test.cpp	2026-12-24 20:21:51.862077169 +0000
+@@ -8,6 +8,7 @@
+ 
+ #include <algorithm>
+ #include <cstdio>
++#include <cstdlib>
+ #include <map>
+ #include <random>
+ #include <set>
+@@ -38,9 +39,14 @@
+ // address in *vas.
+ std::string LiftSnippets(const Decoder& dec, const char* prologue,
+                          const std::vector<std::pair<const std::vector<uint8_t>*, uint32_t>>& code,
+-                         std::vector<uint64_t>* vas, bool x64 = false) {
++                         std::vector<uint64_t>* vas, bool x64 = false,
++                         const Program* like = nullptr) {
+   Program q;
+   q.x64 = x64;
++  if (like) {
++    q.x87_fast = like->x87_fast;
++    q.wide_addr = like->wide_addr;
++  }
+   if (!q.mem.Reserve(x64 ? 36 : 32)) return {};
+   const uint64_t base = x64 ? 0x140001000ull : 0x00401000;
+   uint32_t size = 0x1000;
+@@ -159,17 +165,30 @@
+     bool skip = false;
+     for (const char* n : {"fldcw", "fsin", "fcos", "fptan", "fpatan", "f2xm1", "fyl2x"})
+       if (t.rfind(n, 0) == 0) skip = true;
++    // Fast runs (--x87-fast) keep 53 bits: values with more (constants,
++    // m80, 64-bit integers) would differ in the last bit from then on.
++    if (p.x87_fast)
++      for (const char* n : {"fldpi", "fldl2", "fldlg2", "fldln2", "fbld", "fscale", "fprem",
++                            "frndint", "fxtract", "fsincos"})
++        if (t.rfind(n, 0) == 0) skip = true;
++    if (p.x87_fast && (fm.mem_bytes > 8 || (fm.mem_bytes == 8 && t.rfind("fi", 0) == 0)))
++      skip = true;
+     if (!skip) pool.push_back(&fm);
+   }
+   std::vector<Form> seqs;
+-  std::mt19937 rng(20261011);
+-  for (int n = 0; n < 4000 && !pool.empty(); n++) {
++  // X87_TEST_SEQS=<how many>,<seed>: several smaller tests, built and run
++  // side by side.
++  int seq_count = 4000;
++  unsigned seed = 20261011;
++  if (const char* e = std::getenv("X87_TEST_SEQS")) std::sscanf(e, "%d,%u", &seq_count, &seed);
++  std::mt19937 rng(seed);
++  for (int n = 0; n < seq_count && !pool.empty(); n++) {
+     Form sq;
+     int len = 3 + int(rng() % 8);
+     for (int i = 0; i < len; i++) {
+       const Form* fm = pool[rng() % pool.size()];
+       // fnstsw ax rewrites the base of the [eax] operands: last only.
+-      while (i + 1 < len && fm->text.rfind("fnstsw ax", 0) == 0)
++      while (i + 1 < len && fm->text.rfind(p.x87_fast ? "fnstsw" : "fnstsw ax", 0) == 0)
+         fm = pool[rng() % pool.size()];
+       sq.bytes.insert(sq.bytes.end(), fm->bytes.begin(), fm->bytes.end());
+       sq.text += (i ? "; " : "") + fm->text;
+@@ -177,6 +196,25 @@
+     }
+     seqs.push_back(sq);
+   }
++  // Eight bytes copied through a register must arrive unchanged.
++  const Form *load = nullptr, *store = nullptr, *dup = nullptr;
++  for (const auto& [k, fm] : forms) {
++    if (fm.mem_bytes == 8 && fm.text.rfind("fild ", 0) == 0) load = &fm;
++    if (fm.mem_bytes == 8 && fm.text.rfind("fistp ", 0) == 0) store = &fm;
++    if (fm.text == "fld st0") dup = &fm;
++  }
++  if (load && store)
++    for (int n = 0; n < (dup ? 2 : 1); n++) {
++      Form sq;
++      for (const Form* fm : n ? std::vector<const Form*>{load, dup, store, store}
++                              : std::vector<const Form*>{load, store}) {
++        sq.bytes.insert(sq.bytes.end(), fm->bytes.begin(), fm->bytes.end());
++        sq.text += (sq.text.empty() ? "" : "; ") + fm->text;
++      }
++      sq.text += " (copy)";
++      sq.mem_bytes = 8;
++      seqs.push_back(sq);
++    }
+ 
+   // Forms in 16-byte slots, sequences in 128-byte ones.
+   std::vector<const Form*> all;
+@@ -190,7 +228,7 @@
+     code.push_back({&fm.bytes, 128});
+   }
+   std::vector<uint64_t> vas;
+-  std::string o = LiftSnippets(dec, prologue, code, &vas);
++  std::string o = LiftSnippets(dec, prologue, code, &vas, false, &p);
+   if (o.empty()) return 1;
+   o += "#include \"lift_x87_forms.h\"\nextern const X87Form kX87Forms[] = {\n";
+   for (size_t i = 0; i < all.size(); i++) {
+@@ -455,7 +493,7 @@
+     code.push_back({&fm.bytes, 32});
+   }
+   std::vector<uint64_t> vas;
+-  std::string o = LiftSnippets(dec, prologue, code, &vas, p.x64);
++  std::string o = LiftSnippets(dec, prologue, code, &vas, p.x64, &p);
+   if (o.empty()) return 1;
+   const std::string kind = sse ? "Sse" : "Int";
+   o += std::string("#include \"lift_") + (sse ? "sse" : "int") + "_forms.h\"\n" +

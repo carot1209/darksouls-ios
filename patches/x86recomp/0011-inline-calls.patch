@@ -1,0 +1,450 @@
+diff -ruN a/src/runtime/dispatch.cpp b/src/runtime/dispatch.cpp
+--- a/src/runtime/dispatch.cpp	2026-12-24 20:21:51.903151451 +0000
++++ b/src/runtime/dispatch.cpp	2026-12-24 20:21:51.961630276 +0000
+@@ -186,7 +186,6 @@
+ bool RaiseBreakpoint(Ctx& c, uint32_t reported, uint32_t resume);
+ bool RaiseIllegalInstruction(Ctx& c, uint32_t va, uint32_t next);
+ bool RaiseProtectionFault(Ctx& c, uint32_t va, uint32_t next);
+-extern thread_local int t_hle_depth;
+ }
+ 
+ namespace {
+@@ -218,7 +217,7 @@
+     return;  // filled: retry the faulting instruction
+   platform::FaultContext fc = platform::ReadFaultContext(uc);
+   if (guest32 && CurrentThread() &&
+-      t_fault_depth < kMaxFaultDepth && hle::t_hle_depth == 0) {
++      t_fault_depth < kMaxFaultDepth && CurrentThread()->hle_depth == 0) {
+     ++t_fault_depth;
+     bool cont;
+     if constexpr (platform::kThrowThroughSignalFrames) {
+@@ -256,7 +255,7 @@
+   // as last spilled to the context).
+   if (guest32 && CurrentThread()) {
+     n = std::snprintf(buf, sizeof buf, "  not raised in the guest: fault depth %d, HLE depth %d\n",
+-                      t_fault_depth, hle::t_hle_depth);
++                      t_fault_depth, CurrentThread()->hle_depth);
+     (void)!write(2, buf, size_t(n));
+     DumpGuestState(CurrentThread()->ctx);
+   }
+diff -ruN a/src/runtime/hle/hle.cpp b/src/runtime/hle/hle.cpp
+--- a/src/runtime/hle/hle.cpp	2026-12-24 20:21:51.910799626 +0000
++++ b/src/runtime/hle/hle.cpp	2026-12-24 20:21:51.961399390 +0000
+@@ -21,7 +21,6 @@
+ 
+ namespace recomp::hle {
+ 
+-thread_local int t_hle_depth = 0;
+ 
+ namespace {
+ 
+@@ -236,17 +235,18 @@
+   // guest exception's unwind (GuestResume) may leave through the handler,
+   // so this is undone on the way out either way.
+   struct Inside {
+-    const char* saved_name = t_wd_hle_name;
+-    uint64_t saved_ret = t_wd_hle_ret;
+-    Inside(const char* name, uint64_t ret) {
+-      t_wd_hle_name = name;
+-      t_wd_hle_ret = ret;
+-      ++t_hle_depth;
++    Thread& t;
++    const char* const saved_name = t.hle_name;
++    const uint64_t saved_ret = t.hle_ret;
++    Inside(Thread& thread, const char* name, uint64_t ret) : t(thread) {
++      t.hle_name = name;
++      t.hle_ret = ret;
++      ++t.hle_depth;
+     }
+     ~Inside() {
+-      --t_hle_depth;
+-      t_wd_hle_name = saved_name;
+-      t_wd_hle_ret = saved_ret;
++      --t.hle_depth;
++      t.hle_name = saved_name;
++      t.hle_ret = saved_ret;
+     }
+   };
+   // <ID>_HLE_SLOW=ms: calls that took longer are logged, with the time
+@@ -258,7 +258,7 @@
+   uint64_t t0 = slow_ms > 0 ? platform::MonotonicNs() : 0, t_locked = t0;
+   uint64_t r;
+   {
+-    Inside inside(s->name.c_str(), ret);
++    Inside inside(*c.thread, s->name.c_str(), ret);
+     static std::recursive_mutex graphics_mu;
+     std::unique_lock<std::recursive_mutex> gl;
+     if (s->graphics) gl = std::unique_lock<std::recursive_mutex>(graphics_mu);
+diff -ruN a/src/runtime/hle/hle.h b/src/runtime/hle/hle.h
+--- a/src/runtime/hle/hle.h	2026-12-24 20:21:51.910974053 +0000
++++ b/src/runtime/hle/hle.h	2026-12-24 20:21:51.961230474 +0000
+@@ -30,7 +30,6 @@
+ 
+ // >0 while an HLE handler runs on this thread (0 again inside CallGuest).
+ // A host fault then is a runtime bug, not a guest access violation.
+-extern thread_local int t_hle_depth;
+ 
+ // Guest range used for pseudo HMODULE values of the DLLs we provide.
+ inline constexpr uint32_t kModuleRegion = 0x70000000;
+diff -ruN a/src/runtime/process.cpp b/src/runtime/process.cpp
+--- a/src/runtime/process.cpp	2026-12-24 20:21:51.917228165 +0000
++++ b/src/runtime/process.cpp	2026-12-24 20:21:51.961783202 +0000
+@@ -137,10 +137,11 @@
+ uint64_t CallGuest(Ctx& c, gaddr va, std::initializer_list<uint64_t> args) {
+   // Guest code runs here: faults are guest access violations again.
+   struct DepthGuard {
+-    int saved = hle::t_hle_depth;
+-    DepthGuard() { hle::t_hle_depth = 0; }
+-    ~DepthGuard() { hle::t_hle_depth = saved; }
+-  } guard;
++    int& depth;
++    const int saved = depth;
++    explicit DepthGuard(int& d) : depth(d) { depth = 0; }
++    ~DepthGuard() { depth = saved; }
++  } guard(c.thread->hle_depth);
+   if (g_proc->x64) {
+     // Win64: the callee finds its stack arguments above the return
+     // address and 32 bytes of shadow space (homes for rcx..r9), and rsp
+@@ -353,7 +354,7 @@
+   CheckHostFp();
+   InstallSignalStack();
+   RegisterGuestHostThread("service", s->t->tid);
+-  hle::t_hle_depth = 1;
++  s->t->hle_depth = 1;
+   s->fn();
+   return nullptr;
+ }
+diff -ruN a/src/runtime/runtime.h b/src/runtime/runtime.h
+--- a/src/runtime/runtime.h	2026-12-24 20:21:51.917376411 +0000
++++ b/src/runtime/runtime.h	2026-12-24 20:21:51.960869186 +0000
+@@ -249,6 +249,14 @@
+   bool qos_fixed = false;
+   gaddr teb = 0;
+   gaddr stack_lo = 0, stack_hi = 0;
++  // The import this thread is executing (innermost), its guest return
++  // address and how many it is inside, kept by hle::CallThunk; for hang
++  // dumps and guest faults. Here rather than in thread_locals, which cost a
++  // call each on Apple hosts, on every import call. Exception unwinds
++  // through an import may leave the name stale, so dumps say "last".
++  const char* hle_name = nullptr;
++  uint64_t hle_ret = 0;
++  int hle_depth = 0;
+ };
+ 
+ // Per-host-thread pointer to the guest thread running on it.
+diff -ruN a/src/runtime/watchdog.cpp b/src/runtime/watchdog.cpp
+--- a/src/runtime/watchdog.cpp	2026-12-24 20:21:51.917821942 +0000
++++ b/src/runtime/watchdog.cpp	2026-12-24 20:21:51.961049063 +0000
+@@ -29,8 +29,6 @@
+ 
+ namespace recomp {
+ 
+-thread_local const char* t_wd_hle_name = nullptr;
+-thread_local uint64_t t_wd_hle_ret = 0;
+ 
+ namespace {
+ 
+@@ -108,10 +106,11 @@
+   }
+   int fd = g_dump_fd.load();
+   if (fd >= 0) {
+-    if (const char* n = t_wd_hle_name) {
++    const Thread* t = CurrentThread();
++    if (const char* n = t ? t->hle_name : nullptr) {
+       char buf[160];
+       std::snprintf(buf, sizeof buf, "in import (last entered): %s, called from guest %08llX\n",
+-                    n, (unsigned long long)t_wd_hle_ret);
++                    n, (unsigned long long)t->hle_ret);
+       WriteAll(fd, buf);
+     }
+     void* frames[512];
+diff -ruN a/src/runtime/watchdog.h b/src/runtime/watchdog.h
+--- a/src/runtime/watchdog.h	2026-12-24 20:21:51.917877479 +0000
++++ b/src/runtime/watchdog.h	2026-12-24 20:21:51.960949902 +0000
+@@ -21,10 +21,4 @@
+ // The game was (de)activated; frames are only expected while active.
+ void WatchdogAppActive(bool active);
+ 
+-// The import a thread is executing (innermost) and its guest return
+-// address, maintained by hle::CallThunk; null outside imports. Exception
+-// unwinds through an import leave them stale, so dumps say "last".
+-extern thread_local const char* t_wd_hle_name;
+-extern thread_local uint64_t t_wd_hle_ret;
+-
+ }  // namespace recomp
+diff -ruN a/tools/lifter/emit.cpp b/tools/lifter/emit.cpp
+--- a/tools/lifter/emit.cpp	2026-12-24 20:21:51.927275405 +0000
++++ b/tools/lifter/emit.cpp	2026-12-24 20:21:51.959793217 +0000
+@@ -3079,6 +3079,11 @@
+     case ZYDIS_MNEMONIC_CALL: {
+       if (IsImm(0)) {
+         uint64_t t = RelTarget(in_);
++        if (p_.inlined.count(t)) {
++          stats_.native_calls++;
++          L(Fmt("::recomp::native::i_%08llX(B, eax, ecx, edx, ebx, esp, ebp, esi, edi);", U(t)));
++          return;
++        }
+         Push32(Hex(next));
+         if (t == next) return;  // call $+5; pop reg: reads EIP
+         if (!p_.InText(t)) {
+@@ -3086,9 +3091,15 @@
+                 Hex(t).c_str()));
+           return;
+         }
+-        refs_.insert(t);
+-        L(Fmt("%s; %s(c); LIFT_RELOAD;", Spill(p_, ReadsOf(p_, t)).c_str(),
+-              FnName(t).c_str()));
++        std::string callee = FnName(t);
++        if (p_.small.count(t)) {
++          stats_.small_calls++;
++          stats_.small_refs.insert(t);
++          callee[0] = 's';
++        } else {
++          refs_.insert(t);
++        }
++        L(Fmt("%s; %s(c); LIFT_RELOAD;", Spill(p_, ReadsOf(p_, t)).c_str(), callee.c_str()));
+       } else {
+         if (!PrepareMem()) return Unimpl();
+         L("const uint32_t t = " + Read(0) + ";");
+@@ -3541,7 +3552,7 @@
+ }
+ 
+ void Emitter::EmitFunction(const Function& f, std::string* out,
+-                           std::set<uint64_t>* refs, EmitStats* stats) {
++                           std::set<uint64_t>* refs, EmitStats* stats, bool copy) {
+   std::string outlined;  // --x87-fast: the runs' slow forms, to go before it
+   const size_t start = out->size();
+   std::string& o = *out;
+@@ -3558,8 +3569,13 @@
+       stats->optnone++;
+     }
+   }
+-  o += "void " + FnName(f.entry) + (p_.replaced.count(f.entry) ? "_lifted" : "") +
+-       "(::recomp::Ctx& c) {\n  LIFT_ENTER\n";
++  // __restrict: guest stores do not change c, so what it holds already need
++  // not be read or written again.
++  if (copy)
++    o += "[[gnu::always_inline]] static inline void s" + FnName(f.entry).substr(1);
++  else
++    o += "void " + FnName(f.entry) + (p_.replaced.count(f.entry) ? "_lifted" : "");
++  o += "(::recomp::Ctx& __restrict c) {\n  LIFT_ENTER\n";
+   if (p_.stack_flow)
+     o += "  const uint32_t R = c.ret_hint ? std::exchange(c.ret_hint, 0u)"
+          " : ::recomp::lift::Rd<uint32_t>(B, esp);\n";
+@@ -3669,7 +3685,7 @@
+       flags_check(use, kill);
+       if (p_.x87_fast) {
+         auto t = tops.find(in.va);
+-        EmitX87FastRun(f, it, last, t == tops.end() ? 0 : t->second, &o, &outlined, refs, stats);
++        EmitX87FastRun(f, it, last, t == tops.end() ? 0 : t->second, &o, &outlined, refs, stats, copy);
+       } else {
+         EmitX87Run(f, it, last, &o, refs, stats);
+       }
+@@ -3915,6 +3931,35 @@
+   o += "  }\n  }\n";
+ }
+ 
++bool IsSmallLeaf(const Program& p, const Function& f, size_t n) {
++  if (f.insns.empty() || f.insns.size() > n || !f.setjmp_returns.empty()) return false;
++  if (p.replaced.count(f.entry) || p.inlined.count(f.entry) || p.probes.count(f.entry) ||
++      p.setjmps.count(f.entry) || p.noreturn.count(f.entry))
++    return false;
++  for (const auto& [va, in] : f.insns) {
++    if (!in.ok || p.hooks.count(va)) return false;
++    // An SEH frame, or anything else that knows its own activation.
++    for (int i = 0; i < in.d.operand_count; i++)
++      if (in.ops[i].type == ZYDIS_OPERAND_TYPE_MEMORY &&
++          (in.ops[i].mem.segment == ZYDIS_REGISTER_FS || in.ops[i].mem.segment == ZYDIS_REGISTER_GS))
++        return false;
++    uint64_t t = 0;
++    switch (Classify(p, f, in, &t)) {
++      case Flow::Return: break;
++      case Flow::Fall:
++        if (in.d.meta.category == ZYDIS_CATEGORY_CALL) return false;
++        [[fallthrough]];
++      case Flow::Branch:
++        if (IsOtherEntry(p, f, in.next()) || !f.insns.count(in.next())) return false;
++        break;
++      case Flow::Jump: break;
++      default: return false;
++    }
++    if (t && !f.insns.count(t)) return false;
++  }
++  return true;
++}
++
+ // --- fast runs (--x87-fast) ---------------------------------------------------
+ 
+ namespace {
+@@ -4052,7 +4097,7 @@
+ void Emitter::EmitX87FastRun(const Function& f, std::map<uint64_t, Insn>::const_iterator first,
+                              std::map<uint64_t, Insn>::const_iterator last, unsigned top,
+                              std::string* out, std::string* outlined, std::set<uint64_t>* refs,
+-                             EmitStats* stats) const {
++                             EmitStats* stats, bool copy) const {
+   std::string& o = *out;
+   const auto end = std::next(last);
+   EmitStats unused;
+@@ -4149,7 +4194,7 @@
+     return;
+   }
+   // The slow form: the exact model, instruction by instruction.
+-  const std::string name = Fmt("slow_%08llX_%08llX", U(f.entry), U(first->first));
++  const std::string name = Fmt("slow%s_%08llX_%08llX", copy ? "s" : "", U(f.entry), U(first->first));
+   o += Fmt("  } else {\n  LIFT_SPILL; %s(c); LIFT_RELOAD;\n  }\n  }\n", name.c_str());
+   std::string slow;
+   for (auto j = first; j != end; ++j) {
+@@ -4157,7 +4202,8 @@
+     InsnEmitter(p_, f, j->second, &slow, refs, &unused).Emit();
+     slow += "  }\n";
+   }
+-  *outlined += Fmt("LIFT_SLOW static void %s(::recomp::Ctx& c) {\n  LIFT_ENTER\n", name.c_str());
++  *outlined += Fmt("LIFT_SLOW static void %s(::recomp::Ctx& __restrict c) {\n  LIFT_ENTER\n",
++                   name.c_str());
+   if (!p_.x64)
+     *outlined += Fmt("  constexpr unsigned kLiftXmm = 0x%02Xu;\n  LIFT_XMM_ENTER\n", XmmMask(slow, 0));
+   *outlined += slow + "  LIFT_SPILL;\n}\n";
+diff -ruN a/tools/lifter/emit.h b/tools/lifter/emit.h
+--- a/tools/lifter/emit.h	2026-12-24 20:21:51.927458108 +0000
++++ b/tools/lifter/emit.h	2026-12-24 20:21:51.958151716 +0000
+@@ -18,19 +18,26 @@
+   uint64_t fast_runs = 0;    // --x87-fast: runs, those needing no guard, and
+   uint64_t free_runs = 0;    // instructions two paths reach with another TOP
+   uint64_t top_conflicts = 0;
++  uint64_t native_calls = 0;     // calls to the manifest's `inline` functions
++  uint64_t small_calls = 0;      // and to inlined copies (--inline-small),
++  std::set<uint64_t> small_refs; // which the file being written must define
+   std::map<std::string, uint64_t> unimplemented;  // mnemonic -> count
+ };
+ 
+ std::string FnName(uint64_t va);
+ 
++// Whether f may be copied into its callers (--inline-small n).
++bool IsSmallLeaf(const Program& p, const Function& f, size_t n);
++
+ class Emitter {
+  public:
+   Emitter(const Program& p, const Decoder& dec) : p_(p), dec_(dec) {}
+ 
+   // Appends the function definition to *out. Every function it references
+-  // (calls, tail calls) is added to *refs for forward declarations.
++  // (calls, tail calls) is added to *refs for forward declarations. copy:
++  // s_X, the static copy of a small function (--inline-small).
+   void EmitFunction(const Function& f, std::string* out,
+-                    std::set<uint64_t>* refs, EmitStats* stats);
++                    std::set<uint64_t>* refs, EmitStats* stats, bool copy = false);
+ 
+  private:
+   std::map<uint64_t, uint64_t> FindX87Runs(const Function& f,
+@@ -45,7 +52,7 @@
+   void EmitX87FastRun(const Function& f, std::map<uint64_t, Insn>::const_iterator first,
+                       std::map<uint64_t, Insn>::const_iterator last, unsigned top,
+                       std::string* out, std::string* outlined, std::set<uint64_t>* refs,
+-                      EmitStats* stats) const;
++                      EmitStats* stats, bool copy) const;
+   const Program& p_;
+   const Decoder& dec_;
+ };
+diff -ruN a/tools/lifter/main.cpp b/tools/lifter/main.cpp
+--- a/tools/lifter/main.cpp	2026-12-24 20:21:51.928035303 +0000
++++ b/tools/lifter/main.cpp	2026-12-24 20:21:51.960742461 +0000
+@@ -109,6 +109,8 @@
+   uint64_t per_file = 12000;
+   uint64_t optnone_x87_over = 0;
+   bool x87_fast = false, wide_addr = false;
++  uint64_t inline_small = 0;
++  std::string inline_header;  // --inline-header: what defines the manifest's `inline` functions
+   bool stack_flow = false;
+   std::string entries_out;     // --entries-out FILE: the entry points found, and how
+   bool discover_only = false;  // --discover-only: stop there
+@@ -131,6 +133,8 @@
+     else if (a == "--optnone-x87-over") optnone_x87_over = std::stoull(val());
+     else if (a == "--x87-fast") x87_fast = true;
+     else if (a == "--wide-addr") wide_addr = true;
++    else if (a == "--inline-small") inline_small = std::stoull(val());
++    else if (a == "--inline-header") inline_header = val();
+     else if (a == "--dump") dump = std::stoull(val(), nullptr, 16);
+     else if (a == "--all-flags") all_flags = true;
+     else if (a == "--flags-check") flags_check = true;
+@@ -203,6 +207,8 @@
+   std::string prologue = kFilePrologue;
+   if (p.x64)
+     prologue.insert(prologue.find("#include"), "#define RECOMP_LIFT_X64 1\n");
++  if (!inline_header.empty())
++    prologue.insert(prologue.find("#pragma"), "#include \"" + inline_header + "\"\n");
+ 
+   // --int-test / --x87-test / --sse-test OUT: lifted instruction forms for
+   // tests/lift_{int,x87,sse}_test.cpp.
+@@ -534,6 +540,13 @@
+     std::printf("%s", flags_report.substr(0, flags_report.find('\n') + 1).c_str());
+   }
+ 
++  if (inline_small && !p.x64 && !p.stack_flow && !p.flags_check)
++    for (uint64_t e : p.entries) {
++      lifter::Function f;
++      lifter::BuildFunction(p, dec, e, &f);
++      if (lifter::IsSmallLeaf(p, f, inline_small)) p.small.insert(e);
++    }
++
+   // Pass 2: final CFGs and emission.
+   std::filesystem::create_directories(outdir);
+   lifter::Emitter em(p, dec);
+@@ -557,6 +570,17 @@
+     // this file.
+     for (uint64_t r : refs)
+       text += "void " + lifter::FnName(r) + "(::recomp::Ctx& c);\n";
++    // The small functions it calls, copied (--inline-small).
++    for (uint64_t r : stats.small_refs)
++      text += "static inline void s" + lifter::FnName(r).substr(1) + "(::recomp::Ctx& __restrict c);\n";
++    lifter::EmitStats copies;
++    std::set<uint64_t> none;
++    for (uint64_t r : stats.small_refs) {
++      lifter::Function f;
++      lifter::BuildFunction(p, dec, r, &f);
++      em.EmitFunction(f, &body, &none, &copies, true);
++    }
++    stats.small_refs.clear();
+     text += "\n" + body + "}  // namespace recomp::gen\n";
+     Shorten(text);
+     char num[16];
+@@ -651,6 +675,10 @@
+   std::printf("instructions: %llu, unimplemented sites: %llu, files: %zu\n",
+               (unsigned long long)stats.insns, (unsigned long long)unimpl,
+               files.size());
++  if (inline_small || stats.native_calls)
++    std::printf("%llu calls to inline functions, %llu to copies of %zu small ones\n",
++                (unsigned long long)stats.native_calls, (unsigned long long)stats.small_calls,
++                p.small.size());
+   if (x87_fast)
+     std::printf("%llu fast x87 runs (%llu without a guard), %llu points reached with two TOPs\n",
+                 (unsigned long long)stats.fast_runs, (unsigned long long)stats.free_runs,
+diff -ruN a/tools/lifter/program.cpp b/tools/lifter/program.cpp
+--- a/tools/lifter/program.cpp	2026-12-24 20:21:51.928163611 +0000
++++ b/tools/lifter/program.cpp	2026-12-24 20:21:51.958045911 +0000
+@@ -185,6 +185,8 @@
+     } else if (kind == "probe") {
+       entries.insert(va);
+       probes[va] = name.empty() ? "probe" : name;
++    } else if (kind == "inline") {
++      inlined.insert(va);
+     } else if (kind == "replace") {
+       entries.insert(va);
+       replaced.insert(va);
+diff -ruN a/tools/lifter/program.h b/tools/lifter/program.h
+--- a/tools/lifter/program.h	2026-12-24 20:21:51.928219038 +0000
++++ b/tools/lifter/program.h	2026-12-24 20:21:51.957901092 +0000
+@@ -58,6 +58,14 @@
+   std::set<uint64_t> flags_iat;               // imports whose handlers read
+                                               // the guest's flags (flags.h)
+   std::map<uint64_t, std::string> probes;     // manifest: probe on entry
++  std::set<uint64_t> inlined;                 // manifest: inline <va>: direct
++                                              // calls become the game
++                                              // project's native::i_<VA>(B,
++                                              // registers): no guest return
++                                              // address, no spill
++  // --inline-small N: functions of up to N instructions that call nothing;
++  // direct calls to them go to a copy the host compiler inlines (s_<VA>).
++  std::set<uint64_t> small;
+   std::set<uint64_t> replaced;                // manifest: the game project
+                                               // defines f_X; the lifted body
+                                               // is emitted as f_X_lifted

@@ -46,7 +46,7 @@ vo() {
   c+=($co)
   xcrun clang "${c[@]}" -c "$goc/ios/vo/ho_tro.c" -o "$v/ho_tro.o"
   xcrun clang++ "${c[@]}" -std=c++20 -c "$goc/ios/vo/cai_dat.cpp" -o "$v/cai_dat.o"
-  xcrun clang++ "${c[@]}" -std=c++20 -c "$goc/game/chay_game.cpp" -o "$v/chay_game.o"
+  for f in chay_game nhip_khung; do xcrun clang++ "${c[@]}" -std=c++20 -c "$goc/game/$f.cpp" -o "$v/$f.o"; done
   xcrun clang++ "${c[@]}" -std=c++20 -fobjc-arc -c "$goc/ios/vo/main.mm" -o "$v/main.o"
   rm -f "$ra/libvo.a"; xcrun ar rcs "$ra/libvo.a" "$v"/*.o
   # Liên kết thử với SDK thật. Phần của game còn thiếu nên cho phép tìm lúc chạy; file này chỉ để đọc danh sách.

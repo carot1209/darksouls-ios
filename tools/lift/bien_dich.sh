@@ -1,14 +1,15 @@
 #!/bin/bash
 # Biên dịch toàn bộ mã đã dịch (~/ds/lift/generated) thành .o cho iPhone, ngay trên PC trong WSL.
 #   wsl -d Ubuntu-26.04 -u root -- bash ".../repo/tools/lift/bien_dich.sh" [số việc song song=4]
+# Biến NGUON (mã đã dịch), RA (nơi để .o), X86RECOMP (mã x86recomp đã vá) để dựng một bản khác cạnh bản đang dùng.
 # Chỉ biên dịch lại tệp nào đổi (ninja). Kết quả ở ~/ds/build/ios_ma, chứa mã của game: không đưa lên git.
 set -euo pipefail
 goc="$(cd "$(dirname "$0")/../../.." && pwd)"; lam="${DS_WORK:-$HOME/ds}"; viec="${1:-4}"
 . "$goc/repo/tools/lift/bien_dich.env"
-nguon="$lam/lift/generated"; ra="$lam/build/ios_ma"; mkdir -p "$ra"
+nguon="${NGUON:-$lam/lift/generated}"; ra="${RA:-$lam/build/ios_ma}"; mkdir -p "$ra"
 {
   # Đường dẫn dự án có dấu cách: ninja cần "$ " và lệnh cần dấu nháy.
-  printf 'co ='; printf " '%s'" "${CO_IOS[@]}" -I "$lam/x86recomp/src"; echo
+  printf 'co ='; printf " '%s'" "${CO_IOS[@]}" -I "${X86RECOMP:-$lam/x86recomp}/src" -I "$goc/repo/game"; echo
   printf 'rule cc\n  command = clang++ $co -MMD -MF $out.d -c $in -o $out\n  depfile = $out.d\n  deps = gcc\n  description = $in\n'
   for f in "$nguon"/*.cpp; do echo "build $(basename "$f" .cpp).o: cc $f"; done
 } > "$ra/build.ninja"

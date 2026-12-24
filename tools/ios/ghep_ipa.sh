@@ -3,13 +3,14 @@
 # ngay trên PC, trong WSL. Mã của game không rời khỏi máy này. IPA chứa mã game: không chia sẻ.
 #   ghep_ipa.sh <số phiên bản>      ví dụ: ghep_ipa.sh 0.1
 # Cần: tools/lift/bien_dich.sh đã chạy xong; data/ios_ra/ là artifact mới nhất của runtime-ios.yml.
+# NGUON, RA, X86RECOMP: chỗ khác với mặc định, cùng nghĩa như trong tools/lift/bien_dich.sh.
 set -euo pipefail
 goc="$(cd "$(dirname "$0")/../../.." && pwd)"; lam="${DS_WORK:-/root/ds}"; ban="${1:?thiếu số phiên bản}"
-o="$lam/build/ios_ma"; ra="$goc/data/ios_ra"; w="$lam/build/ghep"; mkdir -p "$w"; rm -rf "$w/tbd" "$w/Payload"
+nguon="${NGUON:-$lam/lift/generated}"; o="${RA:-$lam/build/ios_ma}"; x86="${X86RECOMP:-$lam/x86recomp}"; ra="$goc/data/ios_ra"; w="$lam/build/ghep"; mkdir -p "$w"; rm -rf "$w/tbd" "$w/Payload"
 . "$goc/repo/tools/lift/bien_dich.env"
-clang++ "${CO_IOS[@]}" -include bit -I "$lam/x86recomp/src" -c "$lam/x86recomp/src/runtime/lifted_table.cpp" -o "$w/lifted_table.o"
+clang++ "${CO_IOS[@]}" -include bit -I "$x86/src" -c "$x86/src/runtime/lifted_table.cpp" -o "$w/lifted_table.o"
 find "$o" -name '*.o' | sort > "$w/o.txt"; echo "$w/lifted_table.o" >> "$w/o.txt"
-thieu=$(comm -3 <(find "$lam/lift/generated" -name '*.cpp' -printf '%f\n' | sed 's/cpp$/o/' | sort) <(find "$o" -name '*.o' -printf '%f\n' | sort))
+thieu=$(comm -3 <(find "$nguon" -name '*.cpp' -printf '%f\n' | sed 's/cpp$/o/' | sort) <(find "$o" -name '*.o' -printf '%f\n' | sort))
 [ -z "$thieu" ] || { echo "LỖI: mã game biên dịch chưa đủ hoặc thừa: $(echo $thieu | head -c 300)"; exit 1; }
 # Ký hiệu hệ thống mà mã game cần, thêm vào danh sách máy Mac đã xác nhận cho runtime.
 xargs -a "$w/o.txt" llvm-nm-21 -u -j 2>/dev/null | grep '^_' | sort -u > "$w/can.txt"

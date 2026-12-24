@@ -13,8 +13,10 @@ recomp_add_lifted(ds_ma "${MA_DA_DICH}")
 # Bản PC chỉ để thử logic: -O1 biên dịch nhanh hơn -O2 mặc định của recomp_add_lifted.
 set(MUC_TOI_UU "-O1" CACHE STRING "Mức tối ưu cho mã đã dịch")
 target_compile_options(ds_ma PRIVATE ${MUC_TOI_UU})
-add_executable(darksouls main.cpp chay_game.cpp $<TARGET_OBJECTS:ds_ma>)
+target_include_directories(ds_ma PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}") # noi_tuyen.h
+add_executable(darksouls main.cpp chay_game.cpp nhip_khung.cpp thu_noi_tuyen.cpp $<TARGET_OBJECTS:ds_ma>)
 # Các module HLE tự đăng ký khi nạp, không có ký hiệu nào được gọi thẳng: phải giữ chúng khi liên kết.
+target_compile_definitions(darksouls PRIVATE DS_THU) # các phép thử chỉ có ở bản PC
 target_link_options(darksouls PRIVATE "LINKER:--no-as-needed")
 target_link_libraries(darksouls PRIVATE recomp_runtime recomp_d3d9 recomp_dinput8 recomp_xinput recomp_online
                       recomp_dsound recomp_quartz)

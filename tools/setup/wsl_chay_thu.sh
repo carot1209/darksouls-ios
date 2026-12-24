@@ -1,6 +1,7 @@
 #!/bin/bash
 # Chạy thử game trên PC trong WSL, màn hình ảo, có giới hạn thời gian.
 #   wsl_chay_thu.sh <số giây> [BIẾN=giá trị ...]   ví dụ: wsl_chay_thu.sh 60 DARKSOULS_TRACE=1
+# File chạy: biến DS_CHAY, không thì bản dựng gần nhất của wsl_dung_game.sh.
 # Đường dẫn game: biến DS_GAME, không thì dòng đầu của duong_dan_game.txt đặt cạnh thư mục repo.
 # Thư mục game được gắn CHỈ ĐỌC; mọi thứ game ghi nằm ở /root/ds/chay.
 set -euo pipefail
@@ -15,5 +16,5 @@ set +e
 env XDG_DATA_HOME="$lam/chay/data" SDL_AUDIODRIVER=dummy VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json \
   DARKSOULS_SHOT_DIR="$lam/chay/anh" "$@" \
   timeout -s INT -k 5 "$giay" xvfb-run -a -s "-screen 0 1280x720x24" \
-  "$lam/build/game/darksouls" --game-dir "$lam/game_ro" --fmodex "$goc/data/exe/unpacked/fmodex.dll" > "$lam/chay/log.txt" 2>&1
+  "${DS_CHAY:-$lam/build/game/darksouls}" --game-dir "$lam/game_ro" --fmodex "$goc/data/exe/unpacked/fmodex.dll" > "$lam/chay/log.txt" 2>&1
 echo "mã thoát: $?"; tail -n "${DONG:-40}" "$lam/chay/log.txt" | cut -c1-300; ls "$lam/chay/anh" | tail -5

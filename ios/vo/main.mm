@@ -121,6 +121,9 @@ static void CoShader() {
   }
 }
 
+// Mức nóng của máy, cho nhật ký nhịp khung hình (game/nhip_khung.cpp).
+int MucNong() { return int(NSProcessInfo.processInfo.thermalState); }
+
 int main(int, char**) {
   NSString* docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
   MoNhatKy(docs);

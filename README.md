@@ -12,10 +12,10 @@ Nền: [x86recomp](https://github.com/aplaino/x86recomp) (MIT), dịch mã x86 3
 | `tools/shader` | Lấy shader, dịch bytecode SM3 sang Metal, gói cho app dò máy |
 | `tools/lift` | Dò hàm, lọc hàm giả, đọc bảng nhảy, dịch mã, biên dịch cho iPhone ngay trên PC |
 | `tools/ios` | Chèn file vào IPA đã dựng |
-| `patches/x86recomp` | Bản vá cho x86recomp `33581ac`. Bản 0007 (DXT sang ASTC) dựa trên [DiOShonored](https://github.com/OMetaVR/DiOShonored) (MIT, `LICENSE.DiOShonored`) |
+| `patches/x86recomp` | Bản vá cho x86recomp `33581ac`. Bản 0007 (DXT sang ASTC) dựa trên [DiOShonored](https://github.com/OMetaVR/DiOShonored) (MIT, `LICENSE.DiOShonored`). Bản 0010, 0011: tính số thực x87 bằng double của máy, gọi hàm nhỏ không qua ngăn xếp |
 | `tools/texture` | Thử bộ chuyển ASTC trên texture lấy từ bản game của bạn |
 | `manifest` | Địa chỉ đặc biệt của exe bản Steam |
-| `game` | Phần khởi động của game trên nền x86recomp, dựa trên darksouls-mac (MIT). Hiện dựng cho Linux để thử logic |
+| `game` | Phần khởi động của game trên nền x86recomp, dựa trên darksouls-mac (MIT). `noi_tuyen.h`: vài hàm nhỏ nóng viết lại; `nhip_khung.cpp`: nhịp khung hình khi máy vẽ không kịp. Dựng được cho Linux để thử logic |
 | `ios/do_may` | App dò máy: đo bộ nhớ, bắt lỗi, GPU, CPU, và biên dịch shader thật trên iPhone. `x87.h` lấy từ x86recomp (MIT) |
 
 ## Thứ tự chạy (trong WSL, trừ chỗ ghi Windows)

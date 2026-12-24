@@ -20,3 +20,19 @@ entry 00AD4DF2
 entry 00AD4E14
 entry 00AD4E21
 entry 00AD4E41
+
+# Hàm nhỏ, nóng được viết lại và nội tuyến ngay chỗ gọi: thân ở game/noi_tuyen.h.
+inline 00403AC0   # vectơ 4 số bằng nhau
+inline 00407F50   # hai vectơ 4 số có khác nhau không
+inline 004078D0   # cộng hai vectơ 4 số
+inline 00421DE0   # cộng hai ma trận 3x4
+inline 00421E70   # như trên, cách truyền tham số khác
+inline 00553700   # a * b + c từng phần tử
+inline 005537E0   # a * b từng phần tử
+inline 00AC0B20   # memcpy của trình biên dịch
+inline 00AC2390   # dịch trái số 64 bit
+inline 00AC6A75   # _RTC_CheckEsp: phép kiểm gỡ lỗi còn sót, bỏ
+inline 00AC6A98   # _RTC_CheckStackVars: như trên
+
+# Đưa khung hình ra màn và giữ nhịp 30 khung/giây: game/nhip_khung.cpp quyết định khi khung trễ.
+replace 00646510

@@ -1,0 +1,30 @@
+diff -ruN a/src/runtime/watchdog.cpp b/src/runtime/watchdog.cpp
+--- a/src/runtime/watchdog.cpp	2026-12-24 20:21:52.009190859 +0000
++++ b/src/runtime/watchdog.cpp	2026-12-24 20:21:52.043736337 +0000
+@@ -466,6 +466,12 @@
+   (void)leave;
+ }
+ 
++uint64_t MainGuestThreadCpuNs() {
++  std::lock_guard<std::mutex> l(g_mu);
++  return g_threads.empty() ? 0 : ThreadCpuNs(g_threads.front().th);
++}
++uint64_t ThisThreadCpuNs() { return ThreadCpuNs(pthread_self()); }
++
+ void WatchdogHeartbeat() { g_beat.store(NowMs()); }
+ void WatchdogFrame() {
+   g_frame.store(NowMs());
+diff -ruN a/src/runtime/watchdog.h b/src/runtime/watchdog.h
+--- a/src/runtime/watchdog.h	2026-12-24 20:21:52.009233010 +0000
++++ b/src/runtime/watchdog.h	2026-12-24 20:21:52.043537373 +0000
+@@ -18,6 +18,10 @@
+ // Called on every presented frame. A minimized/inactive game presents
+ // nothing, so this only counts while the game is active.
+ void WatchdogFrame();
++// CPU time the guest's main thread has used, and the calling thread: a frame
++// pacer's measure of which of the two is the slow one.
++uint64_t MainGuestThreadCpuNs();
++uint64_t ThisThreadCpuNs();
+ // The game was (de)activated; frames are only expected while active.
+ void WatchdogAppActive(bool active);
+ 

@@ -19,6 +19,6 @@ cd "$lam/lift/pe"
   --exe DARKSOULS.exe --symbols "$goc/data/symbols/darksouls" --manifest "$goc/repo/manifest/darksouls_steam.manifest" \
   --module fmodex.dll --symbols "$sy/symbols/fmodex" --manifest "$sy/manifest/fmodex.manifest" \
   --module fmod_event.dll --symbols "$sy/symbols/fmod_event" --manifest "$sy/manifest/fmod_event.manifest" --base 11000000 \
-  --not-code "$goc/data/symbols/darksouls/khong_phai_ma.txt" --optnone-x87-over 4000 \
+  --not-code "$goc/data/symbols/darksouls/khong_phai_ma.txt" --x87-fast --wide-addr --inline-small 20 --inline-header noi_tuyen.h \
   --entries-out "$lam/lift/diem_vao.tsv" --out "$ra" "$@" 2>&1 | tee "$lam/lift/dich_ma.log"
 du -sh "$ra"; ls "$ra" | wc -l
