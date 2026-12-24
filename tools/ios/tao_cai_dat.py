@@ -19,9 +19,10 @@ BANG = [
         ("net_texture", "Độ nét texture", 0, [
             ("Nét gốc", ""), ("Nhẹ RAM (bỏ lớp to nhất)", "RECOMP_TEXTURE_SKIP=1"),
             ("Không nén (tốn RAM, để so hình)", "RECOMP_ASTC=0")]),
-        ("khung_cho", "Số khung hình gối đầu", 0, [
-            ("Theo runtime", ""), ("2 (bớt trễ)", "RECOMP_FRAMES_IN_FLIGHT=2"),
-            ("3 (mượt hơn)", "RECOMP_FRAMES_IN_FLIGHT=3")]),
+        # Mục này mới có từ bản 0.7: tắt đi là như bản 0.6, mỗi khung hình CPU đứng chờ GPU vẽ xong.
+        ("khong_cho_gpu", "Không đứng chờ GPU", 1, [("Tắt", "DARKSOULS_ASYNC_READBACK=0"), ("Bật", "")]),
+        ("khung_cho", "Số khung hình gối đầu", 1, [
+            ("4", ""), ("2 (bớt trễ)", "RECOMP_FRAMES_IN_FLIGHT=2"), ("3", "RECOMP_FRAMES_IN_FLIGHT=3")]),
     ]),
     ("Đo chỗ nghẽn", "Ghi vào ds_log.txt trong thư mục của app. Có tác dụng sau khi mở lại game.", [
         ("ghi_do", "Ghi FPS, GPU, RAM mỗi 10 giây", 1, [("Tắt", ""), ("Bật", "DARKSOULS_FPS_REPORT=10")]),

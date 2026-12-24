@@ -1,0 +1,60 @@
+diff -ruN a/src/runtime/hle/kernel32.cpp b/src/runtime/hle/kernel32.cpp
+--- a/src/runtime/hle/kernel32.cpp	2026-12-24 12:23:48.009917500 +0000
++++ b/src/runtime/hle/kernel32.cpp	2026-12-24 18:36:28.135421752 +0000
+@@ -1417,6 +1417,7 @@
+ HLE("winmm.dll", midiInClose, 1) { return 5; }
+ 
+ uint32_t (*g_sleep_filter)(uint32_t) = nullptr;  // SetSleepFilter
++uint64_t (*g_spin_deadline)(const Ctx&) = nullptr;  // SetSpinDeadline
+ namespace {
+ // Sleep(0) gives up the rest of the time slice, as on Windows. Sleep(n)
+ // wakes within a fraction of a millisecond of n, as Windows does once a
+@@ -1430,6 +1431,16 @@
+   else
+     platform::SleepUntilNs(platform::MonotonicNs() + uint64_t(ms) * 1000000u);
+ }
++
++// A Sleep(0) whose loop ends at a known time (SetSpinDeadline): sleeps until
++// shortly before it, the game spins the rest. False: an ordinary Sleep(0).
++bool SleepToDeadline(const Ctx& c) {
++  constexpr uint64_t kSpin = 2000, kLongest = 1000000;  // 0.2 ms, 100 ms
++  const uint64_t t = g_spin_deadline ? g_spin_deadline(c) : 0, now = t ? PerfCounter() : 0;
++  if (t <= now + kSpin || t - now > kLongest) return false;
++  platform::SleepUntilNs(platform::MonotonicNs() + (t - now - kSpin) * 100);
++  return true;
++}
+ }  // namespace
+ 
+ // A kernel entry on Windows, so a barrier for guests that poll a flag
+@@ -1437,7 +1448,7 @@
+ HLE("kernel32.dll", Sleep, 1) {
+   GuestSyncPoint sync;
+   if (perf::On()) perf::CountPoll(Arg(c, 0) ? perf::Poll::kSleep : perf::Poll::kSleep0, Caller(c));
+-  GuestSleep(Arg(c, 0));
++  if (Arg(c, 0) || !SleepToDeadline(c)) GuestSleep(Arg(c, 0));
+   return 0;
+ }
+ 
+@@ -1737,6 +1748,7 @@
+ 
+ namespace hle {
+ void SetSleepFilter(uint32_t (*filter)(uint32_t)) { g_sleep_filter = filter; }
++void SetSpinDeadline(uint64_t (*deadline)(const Ctx&)) { g_spin_deadline = deadline; }
+ }  // namespace hle
+ 
+ }  // namespace recomp
+diff -ruN a/src/runtime/runtime.h b/src/runtime/runtime.h
+--- a/src/runtime/runtime.h	2026-12-24 18:36:27.940149895 +0000
++++ b/src/runtime/runtime.h	2026-12-24 18:36:28.135134267 +0000
+@@ -328,6 +328,11 @@
+ // A game's say over Sleep/SleepEx: the milliseconds the guest asked for in,
+ // those to sleep out (e.g. none while a loading screen is up).
+ void SetSleepFilter(uint32_t (*filter)(uint32_t ms));
++// For a game that spins on Sleep(0) until a time it has worked out (a frame
++// limiter's last milliseconds): `deadline`, called at each Sleep(0), tells
++// that time from the guest's state, in QueryPerformanceCounter ticks, or 0
++// if this is another Sleep(0). The thread sleeps until just before it.
++void SetSpinDeadline(uint64_t (*deadline)(const Ctx& c));
+ }  // namespace hle
+ 
+ }  // namespace recomp

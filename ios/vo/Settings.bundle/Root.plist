@@ -70,16 +70,26 @@
 		</dict>
 		<dict>
 			<key>DefaultValue</key>
-			<integer>0</integer>
+			<true/>
+			<key>Key</key>
+			<string>khong_cho_gpu</string>
+			<key>Title</key>
+			<string>Không đứng chờ GPU</string>
+			<key>Type</key>
+			<string>PSToggleSwitchSpecifier</string>
+		</dict>
+		<dict>
+			<key>DefaultValue</key>
+			<integer>1</integer>
 			<key>Key</key>
 			<string>khung_cho</string>
 			<key>Title</key>
 			<string>Số khung hình gối đầu</string>
 			<key>Titles</key>
 			<array>
-				<string>Theo runtime</string>
+				<string>4</string>
 				<string>2 (bớt trễ)</string>
-				<string>3 (mượt hơn)</string>
+				<string>3</string>
 			</array>
 			<key>Type</key>
 			<string>PSMultiValueSpecifier</string>

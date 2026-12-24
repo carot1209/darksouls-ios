@@ -1,6 +1,6 @@
 diff -ruN a/src/runtime/watchdog.cpp b/src/runtime/watchdog.cpp
 --- a/src/runtime/watchdog.cpp	2026-12-24 12:23:48.060974200 +0000
-+++ b/src/runtime/watchdog.cpp	2026-12-24 17:37:48.556921085 +0000
++++ b/src/runtime/watchdog.cpp	2026-12-24 18:36:28.001049884 +0000
 @@ -7,6 +7,9 @@
  #include <pthread.h>
  #include <signal.h>
@@ -19,7 +19,7 @@ diff -ruN a/src/runtime/watchdog.cpp b/src/runtime/watchdog.cpp
  #include <vector>
  
  #include "runtime/platform.h"
-@@ -273,6 +277,159 @@
+@@ -273,6 +277,163 @@
    }
  }
  
@@ -87,16 +87,13 @@ diff -ruN a/src/runtime/watchdog.cpp b/src/runtime/watchdog.cpp
 +    platform::SleepUntilNs(platform::MonotonicNs() + 10000000u);
 +    const uint64_t now = platform::MonotonicNs();
 +    if (double(now - start) >= period_s * 1e9) {
-+      {
-+        std::lock_guard<std::mutex> l(g_mu);
-+        threads = g_threads;
-+      }
++      std::unique_lock<std::mutex> alive(g_mu);
++      threads = g_threads;
 +      const double wall = double(now - start);
 +      std::vector<std::pair<double, std::string>> v;
 +      busy.clear();
 +      std::map<unsigned, uint64_t> cpu;
 +      for (const HostThread& t : threads) {
-+        if (pthread_kill(t.th, 0) != 0) continue;
 +        const uint64_t ns = ThreadCpuNs(t.th);
 +        cpu[t.tid] = ns;
 +        const auto b = before.find(t.tid);
@@ -106,6 +103,7 @@ diff -ruN a/src/runtime/watchdog.cpp b/src/runtime/watchdog.cpp
 +        v.push_back({share, n});
 +        if (share >= 0.10 && busy.size() < 4) busy.push_back(t);
 +      }
++      alive.unlock();
 +      std::map<std::string, uint64_t> others;
 +      AddOtherThreads(threads, &others);
 +      for (const auto& [n, ns] : others) {
@@ -131,10 +129,16 @@ diff -ruN a/src/runtime/watchdog.cpp b/src/runtime/watchdog.cpp
 +    }
 +    if (!f || !g_active.load() || written > (24u << 20)) continue;
 +    for (const HostThread& t : busy) {
-+      g_sample_state.store(1);
-+      if (pthread_kill(t.th, SIGUSR2) != 0) {
-+        g_sample_state.store(0);
-+        continue;
++      {
++        std::lock_guard<std::mutex> l(g_mu);
++        const bool there = std::any_of(g_threads.begin(), g_threads.end(),
++                                       [&](const HostThread& g) { return g.tid == t.tid && pthread_equal(g.th, t.th); });
++        if (!there) continue;
++        g_sample_state.store(1);
++        if (pthread_kill(t.th, SIGUSR2) != 0) {
++          g_sample_state.store(0);
++          continue;
++        }
 +      }
 +      for (int i = 0; i < 50 && g_sample_state.load() != 2; i++)
 +        std::this_thread::sleep_for(std::chrono::microseconds(100));
@@ -179,7 +183,7 @@ diff -ruN a/src/runtime/watchdog.cpp b/src/runtime/watchdog.cpp
  }  // namespace
  
  void StartWatchdog() {
-@@ -288,6 +445,8 @@
+@@ -288,11 +449,22 @@
    std::thread(WatchdogMain).detach();
    if (const char* e = Env("HITCH_STACKS"); e && std::atof(e) > 0)
      std::thread(HitchMain, std::atof(e)).detach();
@@ -188,3 +192,17 @@ diff -ruN a/src/runtime/watchdog.cpp b/src/runtime/watchdog.cpp
  }
  
  void RegisterGuestHostThread(const char* name, unsigned tid) {
+   std::lock_guard<std::mutex> l(g_mu);
+   g_threads.push_back({pthread_self(), name, tid});
++  // Off the list before the thread is gone: a pthread_t past its thread's
++  // end must not be used (whoever signals one holds g_mu meanwhile).
++  thread_local struct Leave {
++    ~Leave() {
++      std::lock_guard<std::mutex> l(g_mu);
++      std::erase_if(g_threads, [](const HostThread& t) { return pthread_equal(t.th, pthread_self()); });
++    }
++  } leave;
++  (void)leave;
+ }
+ 
+ void WatchdogHeartbeat() { g_beat.store(NowMs()); }

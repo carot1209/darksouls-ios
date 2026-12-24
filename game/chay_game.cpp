@@ -28,6 +28,13 @@ bool ThreadQos(recomp::gaddr entry, uint64_t, recomp::platform::ThreadQos* out) 
   return true;
 }
 
+// Bộ giữ nhịp khung hình của game (0x006455D0): còn dưới 17 ms là quay Sleep(0) tới giờ hẹn, tức một nhân CPU chạy hết
+// cỡ gần nửa mỗi khung 33 ms, máy nóng mà không được gì. Lệnh Sleep(0) đó trở về 0x00645700, giờ hẹn nằm ở esi:ebx,
+// tính theo QueryPerformanceCounter. Runtime ngủ thật tới sát giờ đó.
+uint64_t GioHenGiuNhip(const recomp::Ctx& c) {
+  return recomp::Rd32(c.esp) == 0x00645700 ? uint64_t(c.esi) << 32 | c.ebx : 0;
+}
+
 }  // namespace
 
 int ChayGame(std::string game_dir, const std::string& fmodex) {
@@ -60,5 +67,7 @@ int ChayGame(std::string game_dir, const std::string& fmodex) {
   game.profile_ints = {{"DisplaySettingFilter", "ForceDisableAA", 1}, {"KeyConfigMenuDisp", "MenuDisp", 0x1B}};
   // FMOD được dịch cùng exe. fmodex.dll nén bằng UPX, mã đã dịch là của bản gỡ nén.
   game.lifted_dlls = {{"fmodex.dll", 0, fmodex}, {"fmod_event.dll", 0x11000000}};
+  // DARKSOULS_QUAY=1: để game tự quay như bản gốc (so sánh).
+  if (const char* e = std::getenv("DARKSOULS_QUAY"); !e || *e != '1') recomp::hle::SetSpinDeadline(GioHenGiuNhip);
   return recomp::RunProcess(game, exe, game_dir, "");
 }

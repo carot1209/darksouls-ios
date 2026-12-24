@@ -1,0 +1,534 @@
+diff -ruN a/src/runtime/gfx/d3d9_device.cpp b/src/runtime/gfx/d3d9_device.cpp
+--- a/src/runtime/gfx/d3d9_device.cpp	2026-12-24 12:23:47.963988000 +0000
++++ b/src/runtime/gfx/d3d9_device.cpp	2026-12-24 18:36:28.076278939 +0000
+@@ -395,7 +395,9 @@
+ 
+   // Reads at once (GetRenderTargetData waits anyway) and keeps the
+   // pixels for FinishReadBack.
+-  uint32_t StartReadBack(const Rect& r) override {
++  bool ReadBackDone(uint32_t) override { return true; }
++
++  uint32_t StartReadBack(const Rect& r, Format) override {
+     uint32_t t = next_read_++;
+     if (!t) t = next_read_++;
+     Read& rd = reads_[t];
+diff -ruN a/src/runtime/gfx/device.h b/src/runtime/gfx/device.h
+--- a/src/runtime/gfx/device.h	2026-12-24 12:23:47.965347900 +0000
++++ b/src/runtime/gfx/device.h	2026-12-24 18:36:28.073624530 +0000
+@@ -294,9 +294,11 @@
+   // ReadBack in two steps, so the CPU need not wait for the GPU:
+   // StartReadBack takes `r` of the current render target as the draws so
+   // far leave it and returns a ticket (never 0); FinishReadBack waits for
+-  // that copy and converts it as ReadBack does, or only drops it if `dst`
+-  // is null. Every ticket is finished exactly once.
+-  virtual uint32_t StartReadBack(const Rect& r) = 0;
++  // that copy and writes it as ReadBack does (`fmt` is StartReadBack's), or
++  // only drops it if `dst` is null. Every ticket is finished exactly once.
++  // ReadBackDone: the GPU has made the copy, finishing it does not wait.
++  virtual uint32_t StartReadBack(const Rect& r, Format fmt) = 0;
++  virtual bool ReadBackDone(uint32_t ticket) = 0;
+   virtual void FinishReadBack(uint32_t ticket, void* dst, uint32_t pitch,
+                               Format fmt) = 0;
+ 
+diff -ruN a/src/runtime/gfx/gpu_device.cpp b/src/runtime/gfx/gpu_device.cpp
+--- a/src/runtime/gfx/gpu_device.cpp	2026-12-24 12:23:47.967764700 +0000
++++ b/src/runtime/gfx/gpu_device.cpp	2026-12-24 18:36:28.076097157 +0000
+@@ -833,14 +833,20 @@
+     ReadTexture(pass_color_, pass_w_, pass_h_, r, dst, pitch, fmt, pass_levels_[0]);
+   }
+ 
+-  uint32_t StartReadBack(const Rect& r) override {
++  uint32_t StartReadBack(const Rect& r, Format fmt) override {
+     std::lock_guard<std::recursive_mutex> l(mu_);
+     uint32_t t = next_read_++;
+     if (!t) t = next_read_++;
+-    reads_[t] = StartRead(pass_color_, pass_w_, pass_h_, r, false, pass_levels_[0]);
++    reads_[t] = StartRead(pass_color_, pass_w_, pass_h_, r, fmt, false, pass_levels_[0]);
+     return t;
+   }
+ 
++  bool ReadBackDone(uint32_t ticket) override {
++    std::lock_guard<std::recursive_mutex> l(mu_);
++    auto it = reads_.find(ticket);
++    return it == reads_.end() || !it->second.fence || SDL_QueryGPUFence(dev_, it->second.fence);
++  }
++
+   void FinishReadBack(uint32_t ticket, void* dst, uint32_t pitch, Format fmt) override {
+     std::lock_guard<std::recursive_mutex> l(mu_);
+     auto it = reads_.find(ticket);
+@@ -1556,6 +1562,8 @@
+     Rect r{}, c{};
+     SDL_GPUTransferBuffer* tb = nullptr;
+     SDL_GPUFence* fence = nullptr;
++    // Bytes of a pixel in `tb`: 8-bit colour, or a float format's as stored.
++    uint32_t bpp = 4;
+     bool own = false;
+   };
+ 
+@@ -2215,7 +2223,7 @@
+ 
+   void ReadTexture(SDL_GPUTexture* tex, int tw, int th, const Rect& r, void* dst, uint32_t pitch,
+                    Format fmt, int level = 0) {
+-    Read rd = StartRead(tex, tw, th, r, true, level);
++    Read rd = StartRead(tex, tw, th, r, fmt, true, level);
+     FinishRead(rd, dst, pitch, fmt);
+   }
+ 
+@@ -2231,14 +2239,15 @@
+   // Copies `r` of `tex` (mip `level`, tw x th; after everything recorded
+   // so far) into a download transfer buffer: the shared one for a read
+   // finished at once (ReadTexture), else one of the read's own.
+-  Read StartRead(SDL_GPUTexture* tex, int tw, int th, const Rect& r, bool shared, int level = 0) {
++  Read StartRead(SDL_GPUTexture* tex, int tw, int th, const Rect& r, Format fmt, bool shared, int level = 0) {
+     Flush();
+     Read rd;
++    if (IsFloat(fmt)) rd.bpp = BitsPerPixel(fmt) / 8;
+     rd.r = r;
+     rd.c = Clip(r, tw, th);
+     int w = rd.c.right - rd.c.left, h = rd.c.bottom - rd.c.top;
+     if (w <= 0 || h <= 0 || !tex) return rd;
+-    uint32_t bytes = uint32_t(w) * uint32_t(h) * 4;
++    uint32_t bytes = uint32_t(w) * uint32_t(h) * rd.bpp;
+     if (!shared) {
+       rd.tb = NewDownload(bytes);
+       rd.own = true;
+@@ -2286,7 +2295,10 @@
+       for (int y = 0; y < h; y++) {
+         const uint32_t* s = px + size_t(y) * uint32_t(w);
+         uint8_t* out = static_cast<uint8_t*>(dst) + size_t(y + oy) * pitch + size_t(ox) * bpp;
+-        if (fmt == Format::X8R8G8B8 || fmt == Format::A8R8G8B8) {
++        if (IsFloat(fmt)) {
++          std::memcpy(out, reinterpret_cast<const uint8_t*>(px) + size_t(y) * uint32_t(w) * rd.bpp,
++                      size_t(w) * rd.bpp);
++        } else if (fmt == Format::X8R8G8B8 || fmt == Format::A8R8G8B8) {
+           auto* o = reinterpret_cast<uint32_t*>(out);
+           for (int x = 0; x < w; x++) o[x] = s[x] | 0xFF000000u;
+         } else {
+diff -ruN a/src/runtime/gfx/metal_device.mm b/src/runtime/gfx/metal_device.mm
+--- a/src/runtime/gfx/metal_device.mm	2026-12-24 18:36:28.039955766 +0000
++++ b/src/runtime/gfx/metal_device.mm	2026-12-24 18:36:28.075482780 +0000
+@@ -778,7 +778,7 @@
+     const double busy = double(enc_busy_ns_.exchange(0));
+     const uint64_t pipes = pipe_compiles_.exchange(0), pipe_ns = pipe_ns_.exchange(0),
+                    pipe_max = pipe_max_ns_.exchange(0), prebuilt = pipe_prebuilt_.exchange(0);
+-    char b[768];
++    char b[1024];
+     std::snprintf(b, sizeof b,
+                   "per frame %.0f draws (%.0f of them depth from w, %.0f not for another projection; %.2f ms "
+                   "recording them, %.2f us each), "
+@@ -787,7 +787,8 @@
+                   "order); encoder busy %.0f%% (%.2f ms a frame); in %.0f frames: %llu textures + "
+                   "%llu depth buffers created, %llu arena buffers (%.0f MB) + %llu made ahead, %llu shaders (%.1f ms, "
+                   "%llu MSL compiles), %llu pipelines compiled while drawing (%.1f ms, max %.1f), "
+-                  "%llu built ahead used; memory: %.0f MB of render targets, %.0f of DXT textures, %.0f of others",
++                  "%llu built ahead used; %.1f readbacks a frame, waited for %.0f%% of them (%.2f ms a frame); "
++                  "memory: %.0f MB of render targets, %.0f of DXT textures, %.0f of others",
+                   double(c.draws) / f, double(c.w_draws) / f, double(c.w_other) / f, double(c.draw_ns) / f / 1e6,
+                   c.draws ? double(c.draw_ns) / double(c.draws) / 1e3 : 0.0, double(c.ops) / f,
+                   double(c.passes) / f, double(c.uploads_ahead) / f, double(c.uploads_in_order) / f,
+@@ -798,7 +799,9 @@
+                   (unsigned long long)c.arena_ahead,
+                   (unsigned long long)c.shaders, double(c.shader_ns) / 1e6,
+                   (unsigned long long)c.msl_compiles, (unsigned long long)pipes, double(pipe_ns) / 1e6,
+-                  double(pipe_max) / 1e6, (unsigned long long)prebuilt, double(tex_bytes_[0]) / 1048576.0,
++                  double(pipe_max) / 1e6, (unsigned long long)prebuilt, double(c.reads) / f,
++                  c.reads ? 100.0 * double(c.read_waits) / double(c.reads) : 0.0, double(c.read_wait_ns) / f / 1e6,
++                  double(tex_bytes_[0]) / 1048576.0,
+                   double(tex_bytes_[1]) / 1048576.0, double(tex_bytes_[2]) / 1048576.0);
+     return b;
+   }
+@@ -1149,32 +1152,45 @@
+     ReadTexture(pass_.color[0], pass_.w, pass_.h, pass_.level[0], r, dst, pitch, fmt);
+   }
+ 
+-  uint32_t StartReadBack(const Rect& r) override {
++  uint32_t StartReadBack(const Rect& r, Format fmt) override {
+     std::lock_guard<std::recursive_mutex> l(mu_);
+-    uint32_t t = next_read_++;
+-    if (!t) t = next_read_++;
+-    Read& rd = reads_[t];
+-    rd.r = r;
+-    rd.px.resize(size_t(std::max(r.right - r.left, 0)) * size_t(std::max(r.bottom - r.top, 0)));
+-    ReadTexture(pass_.color[0], pass_.w, pass_.h, pass_.level[0], r, rd.px.data(),
+-                uint32_t(r.right - r.left) * 4, Format::A8R8G8B8);
+-    return t;
++    @autoreleasepool {
++      uint32_t t = next_read_++;
++      if (!t) t = next_read_++;
++      id<MTLBuffer> buf = nil;
++      if (!read_buffers_.empty()) {
++        buf = read_buffers_.back();
++        read_buffers_.pop_back();
++      }
++      reads_[t] = StartRead(pass_.color[0], pass_.w, pass_.h, pass_.level[0], r, fmt, buf, 16384);
++      return t;
++    }
++  }
++
++  bool ReadBackDone(uint32_t ticket) override {
++    std::lock_guard<std::recursive_mutex> l(mu_);
++    auto it = reads_.find(ticket);
++    return it == reads_.end() || !it->second.buf || FrameDone(it->second.serial);
+   }
+ 
+   void FinishReadBack(uint32_t ticket, void* dst, uint32_t pitch, Format fmt) override {
+     std::lock_guard<std::recursive_mutex> l(mu_);
+     auto it = reads_.find(ticket);
+     if (it == reads_.end()) return;
+-    if (dst) {
+-      const Read& rd = it->second;
+-      int w = rd.r.right - rd.r.left, h = rd.r.bottom - rd.r.top;
+-      uint32_t bpp = BitsPerPixel(fmt) / 8;
+-      for (int y = 0; y < h; y++)
+-        for (int x = 0; x < w; x++)
+-          EncodePixel(static_cast<uint8_t*>(dst) + size_t(y) * pitch + size_t(x) * bpp, fmt,
+-                      rd.px[size_t(y) * w + x]);
+-    }
++    const Read rd = it->second;
+     reads_.erase(it);
++    if (!rd.buf) return;
++    @autoreleasepool {
++      if (dst) {
++        WaitForFrame(rd.serial);
++        TakeRead(rd, dst, pitch, fmt);
++      }
++      // For the next one, unless the GPU has yet to write it.
++      if (FrameDone(rd.serial) && read_buffers_.size() < 8)
++        read_buffers_.push_back(rd.buf);
++      else
++        Keep(rd.buf);
++    }
+   }
+ 
+   void ReadBackFront(const Rect& r, void* dst, uint32_t pitch, Format fmt) override {
+@@ -2715,9 +2731,11 @@
+     std::vector<id<MTLBuffer>> chunks;
+     size_t chunk = 0, used = 0;
+   };
++  // A copy of a target's pixels on its way to the CPU.
+   struct Read {
+-    Rect r{};
+-    std::vector<uint32_t> px;  // A8R8G8B8
++    Rect r{}, c{};             // asked for, and the part of it in the target
++    id<MTLBuffer> buf = nil;   // the pixels, rows packed (ReadBpp); nil: none
++    uint64_t serial = 0;       // the frame that makes the copy
+   };
+   // What the render encoder has bound, so unchanged state is not sent again.
+   struct Bound {
+@@ -4242,67 +4260,100 @@
+ 
+   // ---- readback
+ 
++  // Bytes of a pixel in a read's buffer. Float targets are read as they are
++  // stored (Metal's float formats lay out pixels as D3D's do), at their own
++  // size; the rest as 8-bit colour, converted to `fmt`.
++  static uint32_t ReadBpp(Format fmt) { return IsFloat(fmt) ? BitsPerPixel(fmt) / 8 : 4; }
++
++  // Records the copy of `r` of level `level` of `tex` (tw x th), as
++  // everything recorded so far leaves it, into `buf` (a new one of at least
++  // `least` bytes if it is nil or too small).
++  Read StartRead(__unsafe_unretained id<MTLTexture> tex, int tw, int th, int level, const Rect& r, Format fmt,
++                 id<MTLBuffer> buf, size_t least) {
++    Read rd;
++    if (!tex) return rd;
++    const Rect c = Clip(r, tw, th);
++    const int w = c.right - c.left, h = c.bottom - c.top;
++    if (w <= 0 || h <= 0) return rd;
++    const uint32_t bpp = ReadBpp(fmt);
++    const size_t bytes = size_t(w) * h * bpp;
++    if (!buf || buf.length < bytes) {
++      Keep(buf);
++      buf = [dev_ newBufferWithLength:std::max(bytes, least) options:MTLResourceStorageModeShared];
++    }
++    Settle();
++    EnsureFrame();
++    __unsafe_unretained id<MTLTexture> src = tex;
++    __unsafe_unretained id<MTLBuffer> out = buf;
++    Rec([=, this] {
++      id<MTLBlitCommandEncoder> bl = [cmd_ blitCommandEncoder];
++      [bl copyFromTexture:src
++                       sourceSlice:0
++                       sourceLevel:NSUInteger(level)
++                      sourceOrigin:MTLOriginMake(NSUInteger(c.left), NSUInteger(c.top), 0)
++                        sourceSize:MTLSizeMake(NSUInteger(w), NSUInteger(h), 1)
++                          toBuffer:out
++                 destinationOffset:0
++            destinationBytesPerRow:NSUInteger(w) * bpp
++          destinationBytesPerImage:bytes];
++      [bl endEncoding];
++    });
++    if (perf_) pc_.reads++;
++    rd.r = r;
++    rd.c = c;
++    rd.buf = buf;
++    rd.serial = serial_;
++    return rd;
++  }
++
++  bool FrameDone(uint64_t serial) const { return completed_.load(std::memory_order_acquire) >= serial; }
++
++  // Until the GPU has finished frame `serial`, committed here if it is
++  // still being recorded.
++  void WaitForFrame(uint64_t serial) {
++    if (FrameDone(serial)) return;
++    const uint64_t t0 = perf_ ? NowNs() : 0;
++    if (frame_open_ && serial_ == serial) EndFrame();
++    WaitIdle();  // the encoding thread has committed it: last_cb_ is it, or a later one
++    [last_cb_ waitUntilCompleted];
++    if (!t0) return;
++    pc_.read_waits++;
++    pc_.read_wait_ns += NowNs() - t0;
++  }
++
++  // A finished copy's pixels into dst, in `fmt`. Rows of the requested
++  // rectangle outside the target stay as they were.
++  static void TakeRead(const Read& rd, void* dst, uint32_t pitch, Format fmt) {
++    const int w = rd.c.right - rd.c.left, h = rd.c.bottom - rd.c.top;
++    const int ox = rd.c.left - rd.r.left, oy = rd.c.top - rd.r.top;
++    const uint32_t bpp = BitsPerPixel(fmt) / 8, src_bpp = ReadBpp(fmt);
++    for (int y = 0; y < h; y++) {
++      const uint8_t* from = static_cast<const uint8_t*>(rd.buf.contents) + size_t(y) * w * src_bpp;
++      uint8_t* out = static_cast<uint8_t*>(dst) + size_t(y + oy) * pitch + size_t(ox) * bpp;
++      if (IsFloat(fmt)) {
++        std::memcpy(out, from, size_t(w) * bpp);
++        continue;
++      }
++      const auto* s = reinterpret_cast<const uint32_t*>(from);
++      if (fmt == Format::X8R8G8B8 || fmt == Format::A8R8G8B8) {
++        auto* o = reinterpret_cast<uint32_t*>(out);
++        for (int x = 0; x < w; x++) o[x] = s[x] | 0xFF000000u;
++      } else {
++        for (int x = 0; x < w; x++) EncodePixel(out + size_t(x) * bpp, fmt, s[x] | 0xFF000000u);
++      }
++    }
++  }
++
+   // `r` of level `level` of `tex` (tw x th), as everything recorded so far
+   // leaves it, into dst in `fmt`. Waits for the GPU.
+   void ReadTexture(__unsafe_unretained id<MTLTexture> tex, int tw, int th, int level, const Rect& r, void* dst,
+                    uint32_t pitch, Format fmt) {
+     @autoreleasepool {
+-      if (!tex) return;
+-      Rect c = Clip(r, tw, th);
+-      const int w = c.right - c.left, h = c.bottom - c.top;
+-      if (w <= 0 || h <= 0) return;
+-      // Float targets are read as they are stored (Metal's float formats
+-      // lay out pixels as D3D's do), at their own size; the rest as 8-bit
+-      // colour, converted to `fmt`.
+-      const bool raw = IsFloat(fmt);
+-      const uint32_t src_bpp = raw ? BitsPerPixel(fmt) / 8 : 4;
+-      const size_t bytes = size_t(w) * h * src_bpp;
+-      if (!readback_ || readback_.length < bytes) {
+-        Keep(readback_);
+-        readback_ = [dev_ newBufferWithLength:std::max<size_t>(bytes, 1u << 20)
+-                                      options:MTLResourceStorageModeShared];
+-      }
+-      Settle();
+-      EnsureFrame();
+-      __unsafe_unretained id<MTLTexture> src = tex;
+-      __unsafe_unretained id<MTLBuffer> out = readback_;
+-      Rec([=, this] {
+-        id<MTLBlitCommandEncoder> bl = [cmd_ blitCommandEncoder];
+-        [bl copyFromTexture:src
+-                         sourceSlice:0
+-                         sourceLevel:NSUInteger(level)
+-                        sourceOrigin:MTLOriginMake(NSUInteger(c.left), NSUInteger(c.top), 0)
+-                          sourceSize:MTLSizeMake(NSUInteger(w), NSUInteger(h), 1)
+-                            toBuffer:out
+-                   destinationOffset:0
+-              destinationBytesPerRow:NSUInteger(w) * src_bpp
+-            destinationBytesPerImage:bytes];
+-        [bl endEncoding];
+-      });
+-      EndFrame();
+-      WaitIdle();  // the encoding thread has committed it: last_cb_ is it
+-      [last_cb_ waitUntilCompleted];
+-      const auto* px = static_cast<const uint32_t*>(readback_.contents);
+-      const uint32_t bpp = BitsPerPixel(fmt) / 8;
+-      // Rows of the requested rectangle outside the target stay as they were.
+-      const int ox = c.left - r.left, oy = c.top - r.top;
+-      if (raw) {
+-        for (int y = 0; y < h; y++)
+-          std::memcpy(static_cast<uint8_t*>(dst) + size_t(y + oy) * pitch + size_t(ox) * bpp,
+-                      static_cast<const uint8_t*>(readback_.contents) + size_t(y) * w * src_bpp,
+-                      size_t(w) * src_bpp);
+-        return;
+-      }
+-      for (int y = 0; y < h; y++) {
+-        const uint32_t* s = px + size_t(y) * uint32_t(w);
+-        uint8_t* out = static_cast<uint8_t*>(dst) + size_t(y + oy) * pitch + size_t(ox) * bpp;
+-        if (fmt == Format::X8R8G8B8 || fmt == Format::A8R8G8B8) {
+-          auto* o = reinterpret_cast<uint32_t*>(out);
+-          for (int x = 0; x < w; x++) o[x] = s[x] | 0xFF000000u;
+-        } else {
+-          for (int x = 0; x < w; x++) EncodePixel(out + size_t(x) * bpp, fmt, s[x] | 0xFF000000u);
+-        }
+-      }
++      const Read rd = StartRead(tex, tw, th, level, r, fmt, readback_, 1u << 20);
++      if (!rd.buf) return;
++      readback_ = rd.buf;
++      WaitForFrame(rd.serial);
++      TakeRead(rd, dst, pitch, fmt);
+     }
+   }
+ 
+@@ -4593,6 +4644,7 @@
+     // Arena buffers: made while drawing, and taken ready (made ahead).
+     uint64_t textures = 0, depths = 0, arena_buffers = 0, arena_bytes = 0, arena_ahead = 0;
+     uint64_t shaders = 0, shader_ns = 0, msl_compiles = 0;
++    uint64_t reads = 0, read_waits = 0, read_wait_ns = 0;  // copies for the CPU, and its waits for them
+   };
+   std::atomic<bool> perf_{false};
+   std::atomic<bool> closing_{false};  // the device is going: prebuild blocks do nothing
+@@ -4724,6 +4776,7 @@
+   id<MTLTexture> dummy_2d_ = nil, dummy_cube_ = nil, dummy_3d_ = nil;
+   id<MTLBuffer> readback_ = nil;
+   std::unordered_map<uint32_t, Read> reads_;  // StartReadBack tickets
++  std::vector<id<MTLBuffer>> read_buffers_;   // of finished ones, for the next
+   uint32_t next_read_ = 1;
+   int min_aniso_ = 0;
+   uint32_t warned_ = 0;
+diff -ruN a/src/runtime/hle/d3d9.cpp b/src/runtime/hle/d3d9.cpp
+--- a/src/runtime/hle/d3d9.cpp	2026-12-24 12:23:47.996306600 +0000
++++ b/src/runtime/hle/d3d9.cpp	2026-12-24 18:36:28.076634456 +0000
+@@ -795,6 +795,8 @@
+   Device* d = Dev(c);
+   if (perf::On()) ReportPerf();
+   PresentFrame(*d->gfx, int(d->pp.BackBufferWidth), int(d->pp.BackBufferHeight));
++  d->frame++;
++  d->small_reads_now = 0;
+   return D3D_OK;
+ }
+ 
+@@ -857,6 +859,8 @@
+   Device* d = SwapDev(c);
+   if (perf::On()) ReportPerf();
+   PresentFrame(*d->gfx, int(d->pp.BackBufferWidth), int(d->pp.BackBufferHeight));
++  d->frame++;
++  d->small_reads_now = 0;
+   return D3D_OK;
+ }
+ 
+diff -ruN a/src/runtime/hle/d3d9_impl.h b/src/runtime/hle/d3d9_impl.h
+--- a/src/runtime/hle/d3d9_impl.h	2026-12-24 12:23:47.997651200 +0000
++++ b/src/runtime/hle/d3d9_impl.h	2026-12-24 18:36:28.076381557 +0000
+@@ -6,6 +6,7 @@
+ #include <array>
+ #include <atomic>
+ #include <cstdint>
++#include <deque>
+ #include <map>
+ #include <memory>
+ #include <string>
+@@ -296,6 +297,18 @@
+   // shader) and vertex shader program; pruned of the programs that are gone
+   // (d3d9_draw.cpp), so a game's released shaders are too.
+   std::map<std::pair<uint64_t, const hlsl::Program*>, InputLayout> fvf_layouts;
++  // Small float targets read back frame after frame (ReadSmall,
++  // d3d9_resource.cpp).
++  struct SmallRead {
++    uint32_t w = 0, h = 0, format = 0;
++    uint32_t place = 0;            // which of its frame's small reads it is
++    std::deque<uint32_t> copies;   // started, oldest first (gfx tickets)
++    std::vector<uint8_t> px;       // the newest finished one, rows packed
++    uint64_t frame = 0;            // of the last read
++  };
++  std::vector<SmallRead> small_reads;
++  uint32_t small_reads_now = 0;  // in this frame
++  uint64_t frame = 0;            // Presents so far
+ };
+ 
+ // Vertex and index buffers in a heap of guest memory the graphics device
+diff -ruN a/src/runtime/hle/d3d9_resource.cpp b/src/runtime/hle/d3d9_resource.cpp
+--- a/src/runtime/hle/d3d9_resource.cpp	2026-12-24 12:23:48.000511300 +0000
++++ b/src/runtime/hle/d3d9_resource.cpp	2026-12-24 18:36:28.076540384 +0000
+@@ -819,6 +819,45 @@
+   return CreateShader(c, true);
+ }
+ 
++// A small float target's pixels, without waiting for the GPU. Games read
++// one every frame (the scene's luminance, for the exposure), and D3D9's
++// GetRenderTargetData returns when the GPU has drawn all of the frame so
++// far: CPU and GPU then take turns instead of working side by side. Here
++// the copy is only started, and what the game gets is the newest one that
++// is finished: the same read of a few frames ago. The first read of its
++// kind, or the first after a pause (a loading screen), is waited for.
++void ReadSmall(Device& d, uint32_t w, uint32_t h, uint32_t format, uint8_t* out, uint32_t pitch) {
++  const gfx::Format f = FormatFromD3D(format);
++  const uint32_t place = d.small_reads_now++, row = gfx::RowPitch(f, w);
++  auto it = std::find_if(d.small_reads.begin(), d.small_reads.end(), [&](const Device::SmallRead& s) {
++    return s.w == w && s.h == h && s.format == format && s.place == place;
++  });
++  if (it == d.small_reads.end()) {
++    it = d.small_reads.emplace(it);
++    it->w = w;
++    it->h = h;
++    it->format = format;
++    it->place = place;
++    WarnF("d3d9: %ux%u target of format %u read back without waiting for the GPU\n", w, h, format);
++  }
++  Device::SmallRead& s = *it;
++  s.copies.push_back(d.gfx->StartReadBack({0, 0, int32_t(w), int32_t(h)}, f));
++  size_t done = 0;
++  if (s.px.empty() || d.frame - s.frame > 8) {
++    s.px.resize(size_t(row) * h);
++    done = s.copies.size();
++  } else {
++    while (done < s.copies.size() && d.gfx->ReadBackDone(s.copies[done])) done++;
++    if (!done && s.copies.size() > 8) done = 1;  // more than a device has in flight
++  }
++  s.frame = d.frame;
++  for (; done; done--) {
++    d.gfx->FinishReadBack(s.copies.front(), done == 1 ? s.px.data() : nullptr, row, f);
++    s.copies.pop_front();
++  }
++  for (uint32_t y = 0; y < h; y++) std::memcpy(out + size_t(y) * pitch, s.px.data() + size_t(y) * row, row);
++}
++
+ // (pRenderTarget, pDestSurface): the target's pixels into a system-memory
+ // surface of the same size and format (an offscreen plain surface or a
+ // level of a SYSTEMMEM texture).
+@@ -851,9 +890,16 @@
+   } else {
+     return D3DERR_INVALIDCALL;
+   }
++  static const bool wait = [] {  // <ID>_ASYNC_READBACK=0: always for the GPU, as D3D9 does
++    const char* e = Env("ASYNC_READBACK");
++    return e && *e == '0';
++  }();
+   d->gfx->SetRenderTargets(from, 0);
+-  d->gfx->ReadBack({0, 0, int32_t(src->desc.Width), int32_t(src->desc.Height)}, GPtr(mem), pitch,
+-                   FormatFromD3D(src->desc.Format));
++  if (!wait && src->desc.Width * src->desc.Height <= 64 * 64 && gfx::IsFloat(FormatFromD3D(src->desc.Format)))
++    ReadSmall(*d, src->desc.Width, src->desc.Height, src->desc.Format, GPtr(mem), pitch);
++  else
++    d->gfx->ReadBack({0, 0, int32_t(src->desc.Width), int32_t(src->desc.Height)}, GPtr(mem), pitch,
++                     FormatFromD3D(src->desc.Format));
+   BindTargets(*d);
+   return D3D_OK;
+ }
+diff -ruN a/src/runtime/hle/present.cpp b/src/runtime/hle/present.cpp
+--- a/src/runtime/hle/present.cpp	2026-12-24 12:23:48.020504700 +0000
++++ b/src/runtime/hle/present.cpp	2026-12-24 18:36:28.076699141 +0000
+@@ -31,7 +31,7 @@
+ 
+ namespace {
+ 
+-// <ID>_HITCH's mark in a CPU profile: 1.5 ms spent here, at the end of each
++// <ID>_HITCH_MARK=1: <ID>_HITCH's mark in a CPU profile: 1.5 ms spent here, at the end of each
+ // long frame, so the frame's window can be found (what the threads did in
+ // the hitch-length span before it).
+ [[gnu::noinline]] void HitchMark() {
+@@ -157,7 +157,11 @@
+     if (dt > hitch_ms) {
+       WarnF("hitch: frame %d took %.1f ms (t=%.2f s)\n", frame, dt,
+             (now - start) / 1e9);
+-      HitchMark();
++      static const bool mark = [] {
++        const char* e = Env("HITCH_MARK");
++        return e && *e == '1';
++      }();
++      if (mark) HitchMark();
+     }
+     last = now;
+   }
