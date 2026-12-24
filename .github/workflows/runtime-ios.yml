@@ -18,10 +18,14 @@ jobs:
         run: |
           sudo xcode-select -s "$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)"; xcodebuild -version
           brew install --quiet ninja glslang spirv-cross pkgconf
-      - uses: actions/cache@v4
-        with: {path: build/rt/prefix, key: "tv-${{ runner.arch }}-${{ hashFiles('ios/runtime/dung.sh') }}"}
+      - uses: actions/cache/restore@v4
+        id: nho
+        with: {path: build/rt/prefix, key: "tv-${{ runner.arch }}-${{ hashFiles('ios/runtime/thu_vien.sh') }}"}
       - name: Thư viện
         run: bash ios/runtime/dung.sh thu_vien
+      - uses: actions/cache/save@v4
+        if: steps.nho.outputs.cache-hit != 'true'
+        with: {path: build/rt/prefix, key: "${{ steps.nho.outputs.cache-primary-key }}"}
       - name: Runtime
         run: bash ios/runtime/dung.sh runtime
       - uses: actions/upload-artifact@v4

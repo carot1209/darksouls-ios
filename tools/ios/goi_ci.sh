@@ -10,7 +10,8 @@ ds() { gh run list -R "$R" --workflow "$wf" --created ">=$moc" --json databaseId
 chon=""
 for _ in $(seq 240); do
   sleep 15
-  chon="$(ds | awk -F'\t' '$2=="in_progress"||$2=="completed"{print $1; exit}')"
+  # Máy Intel chậm hơn: chỉ lấy khi chưa có máy Apple nào chạy.
+  chon="$(ds | awk -F'\t' '$2=="in_progress"||$2=="completed"{print ($3~/intel/?1:0) "\t" $1}' | sort | head -1 | cut -f2)"
   [ -n "$chon" ] && [ "$(gh api "repos/$R/actions/runs/$chon/jobs" --jq '.jobs[0].runner_name // ""' | tr -d '\r')" != "" ] && break
   chon=""
 done
