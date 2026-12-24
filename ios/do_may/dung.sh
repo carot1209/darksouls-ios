@@ -46,11 +46,30 @@ print(d[-1]) if d else sys.exit('Không có iPhone giả lập')")"
     xcrun simctl boot "$may" || true
     xcrun simctl bootstatus "$may" -b
     xcrun simctl install "$may" "$ra/gia_lap/DSDoMay.app"
-    xcrun simctl launch "$may" local.dsport.domay
     kq="$(xcrun simctl get_app_container "$may" local.dsport.domay data)/Documents/do_may.txt"
-    for _ in $(seq 60); do sleep 3; grep -q "== XONG" "$kq" 2>/dev/null && break; done
+    # App sập thì lần mở sau bỏ qua bước gây sập, như trên máy thật. Mở lại vài lần cho tới khi đo hết.
+    sap=0
+    for lan in 1 2 3 4; do
+      echo "=== lần mở $lan"; xcrun simctl launch "$may" local.dsport.domay
+      for _ in $(seq 40); do
+        sleep 3
+        grep -q "== XONG" "$kq" 2>/dev/null && break 2
+        pgrep -x DSDoMay > /dev/null || break
+      done
+      sap=$((sap + 1)); echo "--- app dừng, các dòng cuối:"; tail -4 "$kq" || true
+      sleep 5; f="$(ls -t ~/Library/Logs/DiagnosticReports/DSDoMay*.ips 2>/dev/null | head -1)"
+      [ -n "$f" ] && python3 - "$f" <<'PY'
+import json, sys
+d = json.loads(open(sys.argv[1]).read().split("\n", 1)[1])
+print("lý do:", json.dumps({k: d.get(k) for k in ("exception", "termination", "asi")}, ensure_ascii=False))
+for t in d["threads"]:
+    if t.get("triggered"):
+        for fr in t["frames"][:14]: print("  ", d["usedImages"][fr["imageIndex"]].get("name"), fr.get("symbol"))
+PY
+      xcrun simctl terminate "$may" local.dsport.domay 2>/dev/null || true
+    done
     xcrun simctl io "$may" screenshot "$ra/gia_lap.png" || true
-    cat "$kq"
+    cat "$kq"; echo "Số lần app dừng giữa chừng: $sap"
     grep -q "== XONG" "$kq";;
   *) echo "không hiểu: $1" >&2; exit 2;;
 esac
