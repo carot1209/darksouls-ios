@@ -1,0 +1,41 @@
+diff --git a/tools/lifter/main.cpp b/tools/lifter/main.cpp
+index 14533b5..601b3f1 100644
+--- a/tools/lifter/main.cpp
++++ b/tools/lifter/main.cpp
+@@ -111,6 +111,7 @@ int main(int argc, char** argv) {
+   bool stack_flow = false;
+   std::string entries_out;     // --entries-out FILE: the entry points found, and how
+   bool discover_only = false;  // --discover-only: stop there
++  std::string not_code;        // --not-code FILE: VAs that only look like code pointers
+   uint64_t dump = 0;
+   std::string x87_test, int_test, sse_test, flags_test;
+   std::set<uint64_t> only;
+@@ -133,6 +134,7 @@ int main(int argc, char** argv) {
+     else if (a == "--stack-flow") stack_flow = true;
+     else if (a == "--entries-out") entries_out = val();
+     else if (a == "--discover-only") discover_only = true;
++    else if (a == "--not-code") not_code = val();
+     else if (a == "--flags-table") flags_table = true;
+     else if (a == "--flags-dump") {
+       std::string list = val();
+@@ -261,6 +263,20 @@ int main(int argc, char** argv) {
+   // dropped and discovery runs again from the start, so nothing found only
+   // through their decoding remains.
+   std::set<uint64_t> bogus;
++  // An EXE without base relocations gives no way to tell a pointer in its data
++  // from text or numbers: two UTF-16 letters read as 0x00XX00YY, inside .text.
++  // The project lists those it knows are not code (one VA per line, # comments).
++  if (!not_code.empty()) {
++    std::ifstream nf(not_code);
++    if (!nf) {
++      std::fprintf(stderr, "cannot open %s\n", not_code.c_str());
++      return 1;
++    }
++    std::string line;
++    while (std::getline(nf, line))
++      if (!line.empty() && line[0] != '#') bogus.insert(std::stoull(line, nullptr, 16));
++    std::printf("not code: %zu addresses from %s\n", bogus.size(), not_code.c_str());
++  }
+   std::map<uint64_t, char> via;  // how a scanned entry was found: d(ata) or c(ode)
+   // --stack-flow: protectors put decoy prologues in front of functions, and
+   // a decoy's last instruction covers the real entry. A relocated pointer

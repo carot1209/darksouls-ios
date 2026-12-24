@@ -1,0 +1,25 @@
+name: do-may
+# Dựng app dò máy. Không có gì của game trong kho này; shader của game được chèn trên máy người dùng.
+on:
+  workflow_dispatch:
+  push:
+    paths: ["ios/do_may/**", ".github/workflows/do-may.yml"]
+permissions:
+  contents: read
+jobs:
+  dung:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Đo mốc trên máy Mac
+        run: bash ios/do_may/dung.sh may
+      - name: Dựng IPA
+        run: bash ios/do_may/dung.sh iphone
+      - uses: actions/upload-artifact@v4
+        with: {name: DSDoMay-ipa, path: build/DSDoMay.ipa, if-no-files-found: error}
+      - name: Chạy thử trong iPhone giả lập
+        run: bash ios/do_may/dung.sh gia_lap
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: gia-lap, path: build/gia_lap.png, if-no-files-found: ignore}

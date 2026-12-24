@@ -1,0 +1,69 @@
+diff --git a/tools/lifter/main.cpp b/tools/lifter/main.cpp
+index 8298e1a..14533b5 100644
+--- a/tools/lifter/main.cpp
++++ b/tools/lifter/main.cpp
+@@ -109,6 +109,8 @@ int main(int argc, char** argv) {
+   uint64_t per_file = 12000;
+   uint64_t optnone_x87_over = 0;
+   bool stack_flow = false;
++  std::string entries_out;     // --entries-out FILE: the entry points found, and how
++  bool discover_only = false;  // --discover-only: stop there
+   uint64_t dump = 0;
+   std::string x87_test, int_test, sse_test, flags_test;
+   std::set<uint64_t> only;
+@@ -129,6 +131,8 @@ int main(int argc, char** argv) {
+     else if (a == "--all-flags") all_flags = true;
+     else if (a == "--flags-check") flags_check = true;
+     else if (a == "--stack-flow") stack_flow = true;
++    else if (a == "--entries-out") entries_out = val();
++    else if (a == "--discover-only") discover_only = true;
+     else if (a == "--flags-table") flags_table = true;
+     else if (a == "--flags-dump") {
+       std::string list = val();
+@@ -257,6 +261,7 @@ int main(int argc, char** argv) {
+   // dropped and discovery runs again from the start, so nothing found only
+   // through their decoding remains.
+   std::set<uint64_t> bogus;
++  std::map<uint64_t, char> via;  // how a scanned entry was found: d(ata) or c(ode)
+   // --stack-flow: protectors put decoy prologues in front of functions, and
+   // a decoy's last instruction covers the real entry. A relocated pointer
+   // in .rdata (a vtable slot) is an address the image really uses, so its
+@@ -300,6 +305,7 @@ int main(int argc, char** argv) {
+       p.entries.insert(t);
+       p.weak.insert(t);
+       work.push_back(t);
++      via[t] = counter == &from_code_ptrs ? 'c' : 'd';
+       (*counter)++;
+     };
+     for (const auto& m : p.modules)
+@@ -437,6 +443,30 @@ int main(int argc, char** argv) {
+   std::printf("jump tables: %zu from Ghidra (%zu completed from the image), %zu recovered\n",
+               p.jumptables.size() - recovered_tables, completed_tables, recovered_tables);
+ 
++  // One line per entry: VA, s(trong) or w(eak), how a scan found it (c/d; - for
++  // symbols, calls and tail calls), its instructions and their bytes (a strong
++  // function's own body; code shared by functions counts in each).
++  if (!entries_out.empty()) {
++    std::ofstream eo(entries_out, std::ios::binary);
++    eo << "va\tkind\tvia\tinsns\tbytes\tbad\n";
++    for (uint64_t e : p.entries) {
++      lifter::Function f;
++      lifter::BuildFunction(p, dec, e, &f);
++      uint64_t bytes = 0, bad = 0;
++      for (const auto& [va, in] : f.insns) {
++        bytes += in.next() - va;
++        bad += !in.ok;
++      }
++      auto v = via.find(e);
++      char line[96];
++      std::snprintf(line, sizeof line, "%08llX\t%c\t%c\t%zu\t%llu\t%llu\n", (unsigned long long)e,
++                    p.weak.count(e) ? 'w' : 's', v == via.end() ? '-' : v->second, f.insns.size(),
++                    (unsigned long long)bytes, (unsigned long long)bad);
++      eo << line;
++    }
++  }
++  if (discover_only) return 0;
++
+   if (flags_table) {
+     // mnemonic and kind of count -> (use, kill) -> an example
+     std::map<std::string, std::map<std::pair<uint32_t, uint32_t>, uint64_t>> t;

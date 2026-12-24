@@ -1,0 +1,18 @@
+# Kho này chỉ chứa mã tự viết và bản vá. Thứ lấy từ game, hay sinh ra từ exe của game, nằm ngoài thư mục này.
+build/
+__pycache__/
+*.o
+*.ipa
+*.bin
+*.exe
+*.dll
+*.metal
+*.vso
+*.pso
+generated/
+duong_dan_game.txt
+*.a
+*.tsv
+*.bdt
+*.bhd5
+*.zip

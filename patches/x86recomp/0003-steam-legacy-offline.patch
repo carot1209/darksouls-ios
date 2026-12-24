@@ -1,0 +1,233 @@
+diff -ruN a/src/runtime/hle/steam_api.cpp b/src/runtime/hle/steam_api.cpp
+--- a/src/runtime/hle/steam_api.cpp	2026-12-24 12:58:40.526183854 +0000
++++ b/src/runtime/hle/steam_api.cpp	2026-12-24 12:58:40.713329360 +0000
+@@ -9,6 +9,7 @@
+ // unimplemented import is. Methods are __thiscall: `this` in ecx, the
+ // arguments on the stack, popped by the callee.
+ 
++#include <ctime>
+ #include <map>
+ #include <mutex>
+ #include <string>
+@@ -45,13 +46,36 @@
+ constexpr uint8_t kCallbackRegistered = 0x01;
+ 
+ // The game's app id, as it passes it to SteamAPI_RestartAppIfNecessary
+-// (Steam's own client knows it from the launch; 0 until then).
++// (Steam's own client knows it from the launch; 0 until then, or when the
++// game passes 0: then GameConfig::steam_app_id).
+ uint32_t g_app_id = 0;
+ 
++// Strings the client owns, which games keep the pointers of.
++gaddr EmptyString() {
++  static const gaddr s = HeapAllocProcess(8, true);
++  return s;
++}
++gaddr PersonaName() {
++  static const gaddr name = [] {
++    const gaddr s = HeapAllocProcess(8, true);
++    PutStr(s, "Player");
++    return s;
++  }();
++  return name;
++}
++
++// k_steamIDNil through the hidden pointer MSVC returns a CSteamID by.
++uint64_t NoSteamId(Ctx& c) {
++  const gaddr out = Arg(c, 0);
++  Wr32(out, 0);
++  Wr32(out + 4, 0);
++  return out;
++}
++
+ }  // namespace
+ 
+ HLE(kDll, SteamAPI_RestartAppIfNecessary, kCdecl) {
+-  g_app_id = uint32_t(Arg(c, 0));
++  if (Arg(c, 0)) g_app_id = uint32_t(Arg(c, 0));
+   RECOMP_TRACE("  steam: RestartAppIfNecessary(%u): no\n", unsigned(Arg(c, 0)));
+   return 0;
+ }
+@@ -85,8 +109,10 @@
+ 
+ // ISteamUtils [9] GetAppID() (ISteamUtils005 and later).
+ HLE_NAMED(kDll, "ISteamUtils::#9", SteamUtilsGetAppID, 0) {
+-  if (!g_app_id) FatalF("steam_api: GetAppID before SteamAPI_RestartAppIfNecessary named the app");
+-  return g_app_id;
++  if (g_app_id) return g_app_id;
++  if (g_proc->game.steam_app_id) return g_proc->game.steam_app_id;
++  FatalF("steam_api: GetAppID, but neither the game (SteamAPI_RestartAppIfNecessary) nor "
++         "GameConfig::steam_app_id named the app");
+ }
+ 
+ // ISteamUtils [10] SetOverlayNotificationPosition(ENotificationPosition)
+@@ -138,14 +164,129 @@
+ 
+ // ISteamFriends [0] GetPersonaName() -> const char* (every version): a
+ // string the client owns, the same name as the GFWL profile's.
+-HLE_NAMED(kDll, "ISteamFriends::#0", SteamFriendsGetPersonaName, 0) {
+-  static const gaddr name = [] {
+-    const gaddr s = HeapAllocProcess(8, true);
+-    PutStr(s, "Player");
+-    return s;
+-  }();
+-  return name;
++HLE_NAMED(kDll, "ISteamFriends::#0", SteamFriendsGetPersonaName, 0) { return PersonaName(); }
++
++// ---- the interface versions of SDK 1.29 (2014) ---------------------------------
++// ISteamUser017, ISteamFriends014, ISteamUtils006, ISteamMatchmaking009,
++// ISteamUserStats011, ISteamNetworking005 and ISteamRemoteStorage012: what a
++// game that goes on calling them gets from a client that is not logged on.
++
++#define RECOMP_STEAM_ANSWER(iface, slot, ident, nargs, value) \
++  HLE_NAMED(kDll, #iface "::#" #slot, ident, nargs) { return value; }
++// A call with a result to wait for (SteamAPICall_t, 64 bits in edx:eax):
++// k_uAPICallInvalid, so games do not wait.
++#define RECOMP_STEAM_NO_CALL(iface, slot, ident, nargs) \
++  HLE_NAMED(kDll, #iface "::#" #slot, ident, nargs) {   \
++    c.edx = 0;                                          \
++    return 0;                                           \
++  }
++
++// ISteamUser: no microphone (3 is k_EVoiceResultNoData).
++constexpr uint32_t kVoiceNoData = 3;
++RECOMP_STEAM_ANSWER(ISteamUser, 7, SteamUserStartVoiceRecording, 0, 0)
++RECOMP_STEAM_ANSWER(ISteamUser, 8, SteamUserStopVoiceRecording, 0, 0)
++// GetAvailableVoice(uint32* compressed, uint32* uncompressed, uint32 rate)
++HLE_NAMED(kDll, "ISteamUser::#9", SteamUserGetAvailableVoice, 3) {
++  if (Arg(c, 0)) Wr32(Arg(c, 0), 0);
++  if (Arg(c, 1)) Wr32(Arg(c, 1), 0);
++  return kVoiceNoData;
++}
++RECOMP_STEAM_ANSWER(ISteamUser, 10, SteamUserGetVoice, 9, kVoiceNoData)
++RECOMP_STEAM_ANSWER(ISteamUser, 11, SteamUserDecompressVoice, 6, kVoiceNoData)
++
++// ISteamFriends [7] GetFriendPersonaName(CSteamID) -> const char*, never null:
++// only the player has a name. RequestUserInformation: nothing will arrive.
++HLE_NAMED(kDll, "ISteamFriends::#7", SteamFriendsGetFriendPersonaName, 2) {
++  const uint64_t id = uint64_t(Arg(c, 1)) << 32 | uint32_t(Arg(c, 0));
++  return id == kSteamId ? PersonaName() : EmptyString();
++}
++RECOMP_STEAM_ANSWER(ISteamFriends, 20, SteamFriendsIsUserInSource, 4, 0)
++RECOMP_STEAM_ANSWER(ISteamFriends, 22, SteamFriendsActivateGameOverlay, 1, 0)
++RECOMP_STEAM_ANSWER(ISteamFriends, 23, SteamFriendsActivateGameOverlayToUser, 3, 0)
++RECOMP_STEAM_ANSWER(ISteamFriends, 26, SteamFriendsSetPlayedWith, 2, 0)
++RECOMP_STEAM_ANSWER(ISteamFriends, 31, SteamFriendsRequestUserInformation, 3, 0)
++
++// ISteamUtils [3] GetServerRealTime(): seconds since 1970, the host's. No
++// overlay, so no gamepad text entry either.
++HLE_NAMED(kDll, "ISteamUtils::#3", SteamUtilsGetServerRealTime, 0) {
++  return uint32_t(std::time(nullptr));
++}
++RECOMP_STEAM_ANSWER(ISteamUtils, 20, SteamUtilsShowGamepadTextInput, 4, 0)
++RECOMP_STEAM_ANSWER(ISteamUtils, 21, SteamUtilsGetEnteredGamepadTextLength, 0, 0)
++RECOMP_STEAM_ANSWER(ISteamUtils, 22, SteamUtilsGetEnteredGamepadTextInput, 2, 0)
++
++// ISteamMatchmaking: searches cannot start, and there is no lobby.
++RECOMP_STEAM_NO_CALL(ISteamMatchmaking, 4, SteamMatchmakingRequestLobbyList, 0)
++RECOMP_STEAM_ANSWER(ISteamMatchmaking, 5, SteamMatchmakingAddStringFilter, 3, 0)
++RECOMP_STEAM_ANSWER(ISteamMatchmaking, 9, SteamMatchmakingAddDistanceFilter, 1, 0)
++RECOMP_STEAM_ANSWER(ISteamMatchmaking, 10, SteamMatchmakingAddResultCountFilter, 1, 0)
++HLE_NAMED(kDll, "ISteamMatchmaking::#12", SteamMatchmakingGetLobbyByIndex, 2) {
++  return NoSteamId(c);
++}
++RECOMP_STEAM_NO_CALL(ISteamMatchmaking, 13, SteamMatchmakingCreateLobby, 2)
++RECOMP_STEAM_NO_CALL(ISteamMatchmaking, 14, SteamMatchmakingJoinLobby, 2)
++RECOMP_STEAM_ANSWER(ISteamMatchmaking, 15, SteamMatchmakingLeaveLobby, 2, 0)
++RECOMP_STEAM_ANSWER(ISteamMatchmaking, 17, SteamMatchmakingGetNumLobbyMembers, 2, 0)
++HLE_NAMED(kDll, "ISteamMatchmaking::#18", SteamMatchmakingGetLobbyMemberByIndex, 4) {
++  return NoSteamId(c);
++}
++RECOMP_STEAM_ANSWER(ISteamMatchmaking, 20, SteamMatchmakingSetLobbyData, 4, 0)
++RECOMP_STEAM_ANSWER(ISteamMatchmaking, 21, SteamMatchmakingGetLobbyDataCount, 2, 0)
++RECOMP_STEAM_ANSWER(ISteamMatchmaking, 22, SteamMatchmakingGetLobbyDataByIndex, 7, 0)
++HLE_NAMED(kDll, "ISteamMatchmaking::#35", SteamMatchmakingGetLobbyOwner, 3) {
++  return NoSteamId(c);
++}
++
++// ISteamNetworking: no packet is ever there, none is sent.
++RECOMP_STEAM_ANSWER(ISteamNetworking, 0, SteamNetworkingSendP2PPacket, 6, 0)
++// IsP2PPacketAvailable(uint32* size, int channel)
++HLE_NAMED(kDll, "ISteamNetworking::#1", SteamNetworkingIsP2PPacketAvailable, 2) {
++  if (Arg(c, 0)) Wr32(Arg(c, 0), 0);
++  return 0;
++}
++// ReadP2PPacket(void* dest, uint32 cap, uint32* size, CSteamID* from, int channel)
++HLE_NAMED(kDll, "ISteamNetworking::#2", SteamNetworkingReadP2PPacket, 5) {
++  if (Arg(c, 2)) Wr32(Arg(c, 2), 0);
++  return 0;
++}
++RECOMP_STEAM_ANSWER(ISteamNetworking, 3, SteamNetworkingAcceptP2PSessionWithUser, 2, 0)
++RECOMP_STEAM_ANSWER(ISteamNetworking, 5, SteamNetworkingCloseP2PChannelWithUser, 3, 1)
++
++// ISteamUserStats: the player's stats never arrive (no UserStatsReceived_t);
++// achievements are all locked, and unlocking one is accepted and forgotten.
++RECOMP_STEAM_ANSWER(ISteamUserStats, 0, SteamUserStatsRequestCurrentStats, 0, 0)
++// [2] is GetStat(const char*, int32*): MSVC lays overloads out in reverse.
++RECOMP_STEAM_ANSWER(ISteamUserStats, 2, SteamUserStatsGetStatInt, 2, 0)
++// GetAchievement(const char* name, bool* achieved)
++HLE_NAMED(kDll, "ISteamUserStats::#6", SteamUserStatsGetAchievement, 2) {
++  if (Arg(c, 1)) Wr8(Arg(c, 1), 0);
++  return 1;
+ }
++HLE_NAMED(kDll, "ISteamUserStats::#7", SteamUserStatsSetAchievement, 1) {
++  RECOMP_TRACE("  steam: SetAchievement(%s)\n", Arg(c, 0) ? GStr(Arg(c, 0)).c_str() : "null");
++  return 1;
++}
++RECOMP_STEAM_ANSWER(ISteamUserStats, 8, SteamUserStatsClearAchievement, 1, 1)
++RECOMP_STEAM_ANSWER(ISteamUserStats, 10, SteamUserStatsStoreStats, 0, 1)
++RECOMP_STEAM_ANSWER(ISteamUserStats, 12, SteamUserStatsGetAchievementDisplayAttribute, 2,
++                    EmptyString())
++RECOMP_STEAM_ANSWER(ISteamUserStats, 14, SteamUserStatsGetNumAchievements, 0, 0)
++RECOMP_STEAM_ANSWER(ISteamUserStats, 15, SteamUserStatsGetAchievementName, 1, EmptyString())
++RECOMP_STEAM_NO_CALL(ISteamUserStats, 23, SteamUserStatsFindLeaderboard, 1)
++RECOMP_STEAM_NO_CALL(ISteamUserStats, 28, SteamUserStatsDownloadLeaderboardEntries, 5)
++RECOMP_STEAM_NO_CALL(ISteamUserStats, 29, SteamUserStatsDownloadLeaderboardEntriesForUsers, 4)
++RECOMP_STEAM_ANSWER(ISteamUserStats, 30, SteamUserStatsGetDownloadedLeaderboardEntry, 6, 0)
++RECOMP_STEAM_NO_CALL(ISteamUserStats, 31, SteamUserStatsUploadLeaderboardScore, 6)
++RECOMP_STEAM_NO_CALL(ISteamUserStats, 32, SteamUserStatsAttachLeaderboardUGC, 4)
++
++// ISteamRemoteStorage: no cloud.
++RECOMP_STEAM_ANSWER(ISteamRemoteStorage, 0, SteamRemoteStorageFileWrite, 3, 0)
++RECOMP_STEAM_NO_CALL(ISteamRemoteStorage, 4, SteamRemoteStorageFileShare, 1)
++RECOMP_STEAM_NO_CALL(ISteamRemoteStorage, 21, SteamRemoteStorageUGCDownload, 3)
++RECOMP_STEAM_ANSWER(ISteamRemoteStorage, 24, SteamRemoteStorageUGCRead, 6, 0)
++
++#undef RECOMP_STEAM_ANSWER
++#undef RECOMP_STEAM_NO_CALL
+ 
+ #define RECOMP_STEAM_ACCESSOR(fn, iface) \
+   HLE(kDll, fn, kCdecl) { return Interface(#iface); }
+@@ -157,6 +298,7 @@
+ RECOMP_STEAM_ACCESSOR(SteamApps, ISteamApps)
+ RECOMP_STEAM_ACCESSOR(SteamNetworking, ISteamNetworking)
+ RECOMP_STEAM_ACCESSOR(SteamMatchmaking, ISteamMatchmaking)
++RECOMP_STEAM_ACCESSOR(SteamRemoteStorage, ISteamRemoteStorage)
+ #undef RECOMP_STEAM_ACCESSOR
+ 
+ }  // namespace recomp::hle
+diff -ruN a/src/runtime/hle/ws2_32.cpp b/src/runtime/hle/ws2_32.cpp
+--- a/src/runtime/hle/ws2_32.cpp	2026-12-24 12:58:40.299243336 +0000
++++ b/src/runtime/hle/ws2_32.cpp	2026-12-24 12:58:40.712488456 +0000
+@@ -484,6 +484,7 @@
+   return ++ev;
+ }
+ RECOMP_WS2_32(29, WSACloseEvent, 1) { return 1; }
++HLE("ws2_32.dll", WSASetEvent, 1) { return 1; }
+ RECOMP_WS2_32(36, WSAEnumNetworkEvents, 3) {
+   if (Arg(c, 2)) std::memset(GPtr(Arg(c, 2)), 0, 44); // WSA_NETWORK_EVENTS
+   return 0;
+diff -ruN a/src/runtime/runtime.h b/src/runtime/runtime.h
+--- a/src/runtime/runtime.h	2026-12-24 12:58:40.262888872 +0000
++++ b/src/runtime/runtime.h	2026-12-24 12:58:40.712018538 +0000
+@@ -74,6 +74,10 @@
+   // DLC queries answer for every DLC (a game's install tells whether its
+   // DLC is there).
+   bool steam_owns_dlc = false;
++  // Steamworks: the app id ISteamUtils::GetAppID answers when the game does
++  // not name it itself (SteamAPI_RestartAppIfNecessary(0) leaves it to the
++  // Steam client, which knows what it launched).
++  uint32_t steam_app_id = 0;
+   // Games that never confine the cursor (ClipCursor) but steer the camera
+   // with the mouse: while the window has focus, its client area is treated
+   // as clipped, so the pointer is grabbed and cannot leave it.

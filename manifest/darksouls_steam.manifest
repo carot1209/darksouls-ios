@@ -1,0 +1,22 @@
+# DARKSOULS.exe (bản Steamworks, SHA-256 67bcab51...): bảng chỉ dẫn cho recomp_lift.
+#
+# setjmp/longjmp của CRT (ARCHITECTURE.md, "Non-local exits"): hàm __setjmp3, và lệnh
+# `jmp [edx+14h]` ở cuối longjmp. Tìm bằng mẫu byte trong exe này, mỗi mẫu chỉ khớp một chỗ.
+setjmp 00AC1E44
+resume 00ABCA52
+# Bắt đầu của mọi luồng tạo bằng _beginthreadex (_threadstartex của thư viện C): main.cpp dùng để đặt ưu tiên luồng.
+# crt_thread_start 00AC1C2A
+
+# Nhánh xử lý số đặc biệt (0, vô cực, NaN) của exp, sinh, cosh, tanh trong thư viện C. Bảng của chúng không căn 4 byte
+# nên recomp_lift không tự thấy (loc_diem_vao.py báo khi thiếu).
+entry 00ACF681
+entry 00ACF7C1
+entry 00ACF97C
+entry 00ACF98D
+entry 00ACF992
+entry 00AD4DA0
+entry 00AD4DB9
+entry 00AD4DF2
+entry 00AD4E14
+entry 00AD4E21
+entry 00AD4E41

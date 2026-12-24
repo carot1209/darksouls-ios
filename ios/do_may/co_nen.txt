@@ -1,0 +1,1 @@
+-fno-strict-aliasing -fno-stack-protector -fno-omit-frame-pointer -mno-omit-leaf-frame-pointer -ffp-contract=off
