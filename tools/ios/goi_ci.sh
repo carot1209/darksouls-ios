@@ -5,7 +5,7 @@
 # MAY: các lượt cần gọi (gói miễn phí chạy cùng lúc 5 máy Mac). MOC: tính cả lượt đã gọi từ giờ này (UTC, dạng 2026-12-24T17:55:00Z).
 set -uo pipefail
 wf="$1"; shift; R="${KHO:-carot1209/darksouls-ios}"
-moc="${MOC:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"
+moc="${MOC:-$(date -u -d '-20 seconds' +%Y-%m-%dT%H:%M:%SZ)}"  # lùi 20 giây: đồng hồ máy này có thể nhanh hơn GitHub
 for m in ${MAY-macos-15 macos-26 macos-15 macos-26 macos-15}; do gh workflow run "$wf" -R "$R" -f may="$m" "$@" > /dev/null || echo "không gọi được $m"; done
 ds() { gh run list -R "$R" --workflow "$wf" --created ">=$moc" --json databaseId,status,conclusion,displayTitle --jq '.[]|select(.conclusion!="cancelled")|[.databaseId,.status,.displayTitle]|@tsv' | tr -d '\r'; }
 chon=""
