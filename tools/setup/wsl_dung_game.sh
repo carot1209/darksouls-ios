@@ -17,8 +17,10 @@ esac
 chay() { nice -n 5 ninja -C "$ra" "$@" >> "$ra.ninja.log" 2>&1 || { grep -E "error|FAILED|ninja:" "$ra.ninja.log" | head -40; exit 1; }; }
 : > "$ra.ninja.log"
 if [ "$dich" != runtime ]; then
-  # Tệp mã trên 4 MB cần 1-2 GB RAM mỗi tệp để biên dịch: làm trước, mỗi lần LUONG_TO tệp (mặc định 2).
-  mapfile -t to < <(find "$lam/lift/generated" -name '*.cpp' -size +4M -printf 'CMakeFiles/ds_ma.dir%p.o\n')
+  # Tệp mã trên 6 MB cần nhiều RAM để biên dịch: làm riêng sau các tệp khác, mỗi lần LUONG_TO tệp (mặc định 2).
+  mapfile -t nho < <(find "$lam/lift/generated" -name '*.cpp' -size -5901k -printf 'CMakeFiles/ds_ma.dir%p.o\n')
+  mapfile -t to < <(find "$lam/lift/generated" -name '*.cpp' -size +5900k -printf 'CMakeFiles/ds_ma.dir%p.o\n')
+  [ "${#nho[@]}" -eq 0 ] || chay -j "${LUONG:-4}" "${nho[@]}"
   [ "${#to[@]}" -eq 0 ] || chay -j "${LUONG_TO:-2}" "${to[@]}"
 fi
 chay -j "${LUONG:-4}" "${dic[@]}"
