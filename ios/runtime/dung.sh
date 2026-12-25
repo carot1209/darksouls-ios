@@ -49,6 +49,10 @@ vo() {
   for f in chay_game nhip_khung cham; do xcrun clang++ "${c[@]}" -std=c++20 -c "$goc/game/$f.cpp" -o "$v/$f.o"; done
   xcrun clang++ "${c[@]}" -std=c++20 -fobjc-arc -c "$goc/ios/vo/main.mm" -o "$v/main.o"
   xcrun clang++ "${c[@]}" -std=c++20 -fobjc-arc -c "$goc/ios/vo/tay_cam_ao.mm" -o "$v/tay_cam_ao.o"
+  xcrun clang++ "${c[@]}" -std=c++20 -fobjc-arc -c "$goc/ios/vo/du_lieu.mm" -o "$v/du_lieu.o"
+  # Phần tìm và xoá dữ liệu trùng thử ngay trên macOS, bằng file giả.
+  xcrun --sdk macosx clang++ -std=c++20 -fobjc-arc -framework Foundation "$goc/ios/thu_du_lieu/main.mm" "$goc/ios/vo/du_lieu.mm" -o "$v/thu_du_lieu"
+  "$v/thu_du_lieu"; rm "$v/thu_du_lieu"
   rm -f "$ra/libvo.a"; xcrun ar rcs "$ra/libvo.a" "$v"/*.o
   # Liên kết thử với SDK thật. Phần của game còn thiếu nên cho phép tìm lúc chạy; file này chỉ để đọc danh sách.
   for f in "$ra"/librecomp_*.a "$ra/libvo.a"; do nen+=(-force_load "$f"); done

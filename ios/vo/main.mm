@@ -1,4 +1,4 @@
-// Vỏ app iPhone: mở nhật ký, áp cài đặt, tìm thư mục game trong Documents rồi chạy game.
+// Vỏ app iPhone: mở nhật ký, áp cài đặt, tìm dữ liệu game (trong app hoặc trong Documents) rồi chạy game.
 #import <UIKit/UIKit.h>
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
@@ -14,22 +14,8 @@
 #include "../../game/chay_game.h"
 #include "runtime/platform.h"
 #include "cai_dat.h"
+#include "du_lieu.h"
 #include "tay_cam_ao.h"
-
-static bool Co(NSString* p) { return [NSFileManager.defaultManager fileExistsAtPath:p]; }
-
-// Thư mục chứa DARKSOULS.exe: Documents, hoặc sâu thêm tối đa hai tầng (chép nguyên thư mục game vào là chạy).
-static NSString* TimGame(NSString* goc, int sau) {
-  if (Co([goc stringByAppendingPathComponent:@"DARKSOULS.exe"])) return goc;
-  if (sau == 0) return nil;
-  for (NSString* t in [NSFileManager.defaultManager contentsOfDirectoryAtPath:goc error:nil]) {
-    NSString* p = [goc stringByAppendingPathComponent:t];
-    BOOL la_thu_muc = NO;
-    if ([NSFileManager.defaultManager fileExistsAtPath:p isDirectory:&la_thu_muc] && la_thu_muc)
-      if (NSString* r = TimGame(p, sau - 1)) return r;
-  }
-  return nil;
-}
 
 static void MoNhatKy(NSString* docs) {
   NSString* moi = [docs stringByAppendingPathComponent:@"ds_log.txt"];
@@ -139,6 +125,25 @@ static void BanPhim() {
   SDL_free(cua);
 }
 
+// Bản kèm dữ liệu mà Documents vẫn còn bản chép tay từ trước: hỏi có xoá để lấy lại chỗ không. Chỉ xoá file trùng tên
+// và cỡ với bản trong app; chọn để lại thì không hỏi nữa.
+static void HoiXoaBanCu(NSString* docs, NSString* moi, NSUserDefaults* ud) {
+  if ([ud boolForKey:@"giu_du_lieu_cu"]) return;
+  NSString* cu = TimGame(docs, 2);
+  if (!cu) return;
+  unsigned long long b = 0;
+  NSArray<NSString*>* ds = FileThua(cu, moi, &b);
+  if (!ds.count) return;
+  const std::string chu = [NSString stringWithFormat:@"Dữ liệu game đã nằm sẵn trong app. Bản chép tay trước đây trong Tệp không dùng nữa, "
+                                                     "xoá đi thì lấy lại được %.1f GB. Save được giữ nguyên.", b / 1e9].UTF8String;
+  const SDL_MessageBoxButtonData nut[] = {{SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 0, "Để lại"}, {0, 1, "Xoá bản cũ"}};
+  const SDL_MessageBoxData hop = {SDL_MESSAGEBOX_INFORMATION, nullptr, "Xoá dữ liệu bị trùng?", chu.c_str(), 2, nut, nullptr};
+  int chon = -1;
+  if (!SDL_ShowMessageBox(&hop, &chon)) return;
+  if (chon == 1) fprintf(stderr, "xoa du lieu trung trong Documents: %d/%d file, %.0f MB\n", XoaFile(cu, ds), int(ds.count), b / 1e6);
+  else if (chon == 0) [ud setBool:YES forKey:@"giu_du_lieu_cu"];
+}
+
 int main(int, char**) {
   NSString* docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
   MoNhatKy(docs);
@@ -152,7 +157,10 @@ int main(int, char**) {
   // Save và bộ đệm của game: Documents/Save/darksouls, thấy được trong app Tệp.
   setenv("XDG_DATA_HOME", [docs stringByAppendingPathComponent:@"Save"].fileSystemRepresentation, 1);
 
-  NSString* game = TimGame(docs, 2);
+  NSString* game = TimGame([NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"DuLieu"], 0);
+  const bool trong_app = game != nil;
+  if (trong_app) HoiXoaBanCu(docs, game, ud);
+  else game = TimGame(docs, 2);
   if (!game) {
     fprintf(stderr, "chua co du lieu game trong Documents\n");
     SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION, "Chưa có dữ liệu game",
@@ -161,7 +169,7 @@ int main(int, char**) {
     return 0;
   }
   NSString* fmodex = [NSBundle.mainBundle pathForResource:@"fmodex" ofType:@"dll"];
-  fprintf(stderr, "game: %s\n", game.lastPathComponent.UTF8String);
+  fprintf(stderr, "game: %s (%s)\n", game.lastPathComponent.UTF8String, trong_app ? "trong app" : "trong Documents");
   recomp::platform::g_shader_created = CoShader;
   // Vuốt từ mép vào là của game trước, vuốt lần hai mới là của iOS: nút né nằm sát mép dưới.
   SDL_SetHint(SDL_HINT_IOS_HIDE_HOME_INDICATOR, "2");

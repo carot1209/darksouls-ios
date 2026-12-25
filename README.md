@@ -11,7 +11,7 @@ Nền: [x86recomp](https://github.com/aplaino/x86recomp) (MIT), dịch mã x86 3
 | `tools/dsgoi.py` | Đọc gói dữ liệu của game (bhd5/bdt, DCX, BND3, BHF3, TPF) |
 | `tools/shader` | Lấy shader, dịch bytecode SM3 sang Metal, gói cho app dò máy |
 | `tools/lift` | Dò hàm, lọc hàm giả, đọc bảng nhảy, dịch mã, biên dịch cho iPhone ngay trên PC |
-| `tools/ios` | Chèn file vào IPA đã dựng |
+| `tools/ios` | Ghép IPA trên PC (`ghep_ipa.sh`), kèm dữ liệu game của bạn vào IPA (`kem_du_lieu.py`), gọi máy Mac của GitHub |
 | `patches/x86recomp` | Bản vá cho x86recomp `33581ac`. Bản 0007 (DXT sang ASTC) dựa trên [DiOShonored](https://github.com/OMetaVR/DiOShonored) (MIT, `LICENSE.DiOShonored`). Bản 0010, 0011: tính số thực x87 bằng double của máy, gọi hàm nhỏ không qua ngăn xếp |
 | `tools/texture` | Thử bộ chuyển ASTC trên texture lấy từ bản game của bạn |
 | `manifest` | Địa chỉ đặc biệt của exe bản Steam |
