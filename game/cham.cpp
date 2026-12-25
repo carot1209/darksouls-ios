@@ -65,7 +65,8 @@ void (*g_rung)(float, float);
 constexpr gaddr kQuanLy = 0x0137D6DC;                       // [đó]+3C là ChrCam, +60 của nó là ChrExFollowCam
 constexpr uint32_t kChrCam = 0x01172B64, kTheoSau = 0x01174114;  // bảng ảo của hai lớp, để chắc không đọc nhầm
 constexpr gaddr kKieu = 0x74;                               // ChrCam: 0 theo sau, 1 đang chuyển về theo sau, còn lại là ngắm
-constexpr gaddr kKhoaMucTieu = 0x260;
+constexpr gaddr kBoKhoa = 0x0137D6C8, kDangKhoa = 0x1020;    // bộ giữ mục tiêu: byte khác 0 là đang khoá. Cờ cùng nghĩa ở
+                                                            // camera (+260) chỉ bật giữa một bước, đọc từ ngoài luôn thấy 0
 constexpr gaddr kGocDoc = 0x140, kGocNgang = 0x144;
 constexpr gaddr kTocDoc[4] = {0x204, 0x20C, 0x21C, 0x224}, kTocNgang[4] = {0x208, 0x210, 0x220, 0x228};
 
@@ -77,7 +78,11 @@ gaddr CamTheoSau() {
   const gaddr q = DocNho(kQuanLy), c = q ? DocNho(q + 0x3C) : 0;
   if (!c || DocNho(c) != kChrCam || DocNho(c + kKieu) > 1) return 0;
   const gaddr f = DocNho(c + 0x60);
-  return f && DocNho(f) == kTheoSau && g_proc->mem.IsCommitted(f + kKhoaMucTieu) ? f : 0;
+  return f && DocNho(f) == kTheoSau && g_proc->mem.IsCommitted(f + kGocTuCan) ? f : 0;
+}
+bool DangKhoa() {
+  const gaddr m = DocNho(kBoKhoa);
+  return m && g_proc->mem.IsCommitted(m + kDangKhoa) && Rd8(m + kDangKhoa);
 }
 void WrF(gaddr a, float f) { uint32_t u; std::memcpy(&u, &f, 4); Wr32(a, u); }
 
@@ -113,7 +118,7 @@ void TinhCanPhai(float* rx, float* ry) {
       g_no[0] += std::copysign(std::min((a - kGiuTu) / (kGiuHet - kGiuTu), 1.0f), lech) * kGiuToc * kBuoc;
   }
   const gaddr f = CamTheoSau();
-  if (f && Rd8(f + kKhoaMucTieu)) {
+  if (f && DangKhoa()) {
     TraToc();
     g_no[0] = g_no[1] = 0;
     if (!g_gat_con && std::fabs(g_gat) > (g_gat_roi ? kGatNua : kGat)) {

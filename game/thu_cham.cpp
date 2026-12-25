@@ -47,7 +47,7 @@ static void Goc(const char* ten) {
     const recomp::gaddr c = Rd32(Rd32(0x0137D6DC) + 0x3C), f = Rd32(c + 0x60);
     const uint32_t u[3] = {Rd32(f + 0x204), Rd32(f + 0x228), Rd32(f + 0x230)};
     std::memcpy(t, u, sizeof t);
-    recomp::WarnF("chạm: tốc %.4f %.4f góc %.4f, khoá mục tiêu %d, kiểu %u\n", t[0], t[1], t[2], recomp::Rd8(f + 0x260), Rd32(c + 0x74));
+    recomp::WarnF("chạm: tốc %.4f %.4f góc %.4f, khoá mục tiêu %d, kiểu %u\n", t[0], t[1], t[2], recomp::Rd8(Rd32(0x0137D6C8) + 0x1020), Rd32(c + 0x74));
   }
   float n = 0, d = 0;
   int nhan, doc, buoc;
