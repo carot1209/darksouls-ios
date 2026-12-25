@@ -1,0 +1,183 @@
+diff -ruN a/src/runtime/hle/xinput.cpp b/src/runtime/hle/xinput.cpp
+--- a/src/runtime/hle/xinput.cpp	2026-12-25 00:03:48.375901445 +0000
++++ b/src/runtime/hle/xinput.cpp	2026-12-25 00:03:48.629399373 +0000
+@@ -13,6 +13,7 @@
+ #endif
+ 
+ #include <algorithm>
++#include <atomic>
+ #include <cstring>
+ #include <mutex>
+ 
+@@ -39,6 +40,9 @@
+ Pad g_pads[4];
+ SDL_Joystick* g_test_pad = nullptr;  // <ID>_TEST_PAD's virtual gamepad
+ 
++ScreenPad g_screen;                  // the front end's pad, if any
++std::atomic<bool> g_real{false};     // a real gamepad has user index 0
++
+ bool TestPadWanted() {
+   static const bool on = [] {
+     const char* e = Env("TEST_PAD");
+@@ -128,8 +132,12 @@
+     }
+   }
+   SDL_free(ids);
++  g_real = g_pads[0].gp != nullptr;
+ }
+ 
++// Whether user index `index` (after a PadAt that found none) is the front end's pad.
++bool OnScreen(uint32_t index) { return index == 0 && g_screen.read && !g_real; }
++
+ // The pad at `index`, refreshed; null if none.
+ Pad* PadAt(uint32_t index) {
+   if (index >= 4) return nullptr;
+@@ -137,19 +145,25 @@
+   return g_pads[index].gp ? &g_pads[index] : nullptr;
+ }
+ 
+-int16_t Stick(SDL_Gamepad* gp, SDL_GamepadAxis a, bool flip) {
+-  int v = SDL_GetGamepadAxis(gp, a);
++int16_t Stick(const PadState& s, SDL_GamepadAxis a, bool flip) {
++  int v = s.axis[a];
+   if (flip) v = -v;
+   return int16_t(std::clamp(v, -32768, 32767));
+ }
+ 
+-uint8_t Trigger(SDL_Gamepad* gp, SDL_GamepadAxis a) {
+-  int v = SDL_GetGamepadAxis(gp, a);
++uint8_t Trigger(const PadState& s, SDL_GamepadAxis a) {
++  int v = s.axis[a];
+   return uint8_t(std::clamp(v, 0, 32767) * 255 / 32767);
+ }
+ 
++void ReadSdl(SDL_Gamepad* gp, PadState* out) {
++  for (int a = 0; a < 6; a++) out->axis[a] = SDL_GetGamepadAxis(gp, SDL_GamepadAxis(a));
++  for (int b = 0; b < 32; b++)
++    out->button[b] = b < SDL_GAMEPAD_BUTTON_COUNT && SDL_GetGamepadButton(gp, SDL_GamepadButton(b));
++}
++
+ // XINPUT_GAMEPAD: wButtons, bLeftTrigger, bRightTrigger, sThumbLX/LY/RX/RY.
+-void ReadGamepad(SDL_Gamepad* gp, uint8_t out[12]) {
++void ReadGamepad(const PadState& s, uint8_t out[12]) {
+   static const std::pair<SDL_GamepadButton, uint16_t> kButtons[] = {
+       {SDL_GAMEPAD_BUTTON_DPAD_UP, 0x0001},     {SDL_GAMEPAD_BUTTON_DPAD_DOWN, 0x0002},
+       {SDL_GAMEPAD_BUTTON_DPAD_LEFT, 0x0004},   {SDL_GAMEPAD_BUTTON_DPAD_RIGHT, 0x0008},
+@@ -161,14 +175,14 @@
+   };
+   uint16_t buttons = 0;
+   for (const auto& [b, bit] : kButtons)
+-    if (SDL_GetGamepadButton(gp, b)) buttons |= bit;
+-  int16_t sticks[4] = {Stick(gp, SDL_GAMEPAD_AXIS_LEFTX, false),
+-                       Stick(gp, SDL_GAMEPAD_AXIS_LEFTY, true),
+-                       Stick(gp, SDL_GAMEPAD_AXIS_RIGHTX, false),
+-                       Stick(gp, SDL_GAMEPAD_AXIS_RIGHTY, true)};
++    if (s.button[b]) buttons |= bit;
++  int16_t sticks[4] = {Stick(s, SDL_GAMEPAD_AXIS_LEFTX, false),
++                       Stick(s, SDL_GAMEPAD_AXIS_LEFTY, true),
++                       Stick(s, SDL_GAMEPAD_AXIS_RIGHTX, false),
++                       Stick(s, SDL_GAMEPAD_AXIS_RIGHTY, true)};
+   std::memcpy(out, &buttons, 2);
+-  out[2] = Trigger(gp, SDL_GAMEPAD_AXIS_LEFT_TRIGGER);
+-  out[3] = Trigger(gp, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER);
++  out[2] = Trigger(s, SDL_GAMEPAD_AXIS_LEFT_TRIGGER);
++  out[3] = Trigger(s, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER);
+   std::memcpy(out + 4, sticks, 8);
+ }
+ 
+@@ -177,10 +191,14 @@
+ HLE_NAMED("xinput1_3.dll", "#2", XInputGetState, 2) {
+   std::lock_guard<std::mutex> l(g_mu);
+   Pad* p = PadAt(Arg(c, 0));
++  static Pad screen;
++  PadState s{};
++  if (p) ReadSdl(p->gp, &s);
++  else if (OnScreen(Arg(c, 0)) && g_screen.read(&s)) p = &screen;
+   if (!p) return ERROR_DEVICE_NOT_CONNECTED;
+   if (!Arg(c, 1)) return ERROR_BAD_ARGUMENTS;
+   uint8_t g[12];
+-  ReadGamepad(p->gp, g);
++  ReadGamepad(s, g);
+   if (std::memcmp(g, p->last, sizeof g) != 0) {
+     std::memcpy(p->last, g, sizeof g);
+     p->packet++;
+@@ -195,10 +213,12 @@
+ HLE_NAMED("xinput1_3.dll", "#3", XInputSetState, 2) {
+   std::lock_guard<std::mutex> l(g_mu);
+   Pad* p = PadAt(Arg(c, 0));
+-  if (!p) return ERROR_DEVICE_NOT_CONNECTED;
++  const bool screen = !p && OnScreen(Arg(c, 0));
++  if (!p && !screen) return ERROR_DEVICE_NOT_CONNECTED;
+   if (!Arg(c, 1)) return ERROR_BAD_ARGUMENTS;
+   uint32_t v = Rd32(Arg(c, 1));
+-  SDL_RumbleGamepad(p->gp, uint16_t(v), uint16_t(v >> 16), 0xFFFFFFFF);
++  if (p) SDL_RumbleGamepad(p->gp, uint16_t(v), uint16_t(v >> 16), 0xFFFFFFFF);
++  else if (g_screen.rumble) g_screen.rumble(uint16_t(v), uint16_t(v >> 16));
+   return ERROR_SUCCESS;
+ }
+ 
+@@ -207,8 +227,7 @@
+ // gamepad with every control and both motors.
+ HLE_NAMED("xinput1_3.dll", "#4", XInputGetCapabilities, 3) {
+   std::lock_guard<std::mutex> l(g_mu);
+-  Pad* p = PadAt(Arg(c, 0));
+-  if (!p) return ERROR_DEVICE_NOT_CONNECTED;
++  if (!PadAt(Arg(c, 0)) && !OnScreen(Arg(c, 0))) return ERROR_DEVICE_NOT_CONNECTED;
+   uint32_t out = Arg(c, 2);
+   if (!out || Arg(c, 1) > 1) return ERROR_BAD_ARGUMENTS;
+   uint8_t caps[20] = {};
+@@ -228,17 +247,21 @@
+ bool ReadPad(uint32_t index, PadState* out) {
+   std::lock_guard<std::mutex> l(g_mu);
+   Pad* p = PadAt(index);
+-  if (!p) return false;
+-  for (int a = 0; a < 6; a++)
+-    out->axis[a] = SDL_GetGamepadAxis(p->gp, SDL_GamepadAxis(a));
+-  for (int b = 0; b < 32; b++)
+-    out->button[b] = b < SDL_GAMEPAD_BUTTON_COUNT && SDL_GetGamepadButton(p->gp, SDL_GamepadButton(b));
++  if (!p) return OnScreen(index) && g_screen.read(out);
++  ReadSdl(p->gp, out);
+   return true;
+ }
+ 
++void SetScreenPad(const ScreenPad& pad) {
++  std::lock_guard<std::mutex> l(g_mu);
++  g_screen = pad;
++}
++bool ScreenPadInUse() { return g_screen.read && !g_real; }
++
+ void RumblePad(uint32_t index, uint16_t low, uint16_t high, uint32_t ms) {
+   std::lock_guard<std::mutex> l(g_mu);
+   if (Pad* p = PadAt(index)) SDL_RumbleGamepad(p->gp, low, high, ms);
++  else if (OnScreen(index) && g_screen.rumble) g_screen.rumble(low, high);
+ }
+ 
+ void TestPadButton(int button, bool down) {
+@@ -261,6 +284,7 @@
+   std::lock_guard<std::mutex> l(g_mu);
+   Refresh();
+   std::vector<XInputPad> pads;
++  if (OnScreen(0)) pads.push_back({0, 0x045E, 0x028E, "Controller"});  // as a wired Xbox 360 pad
+   for (uint32_t i = 0; i < 4; i++) {
+     SDL_Gamepad* gp = g_pads[i].gp;
+     if (!gp) continue;
+diff -ruN a/src/runtime/hle/xinput.h b/src/runtime/hle/xinput.h
+--- a/src/runtime/hle/xinput.h	2026-12-25 00:03:48.376207787 +0000
++++ b/src/runtime/hle/xinput.h	2026-12-25 00:03:48.629042032 +0000
+@@ -31,6 +31,16 @@
+ // none is connected there.
+ bool ReadPad(uint32_t index, PadState* out);
+ 
++// The front end's own pad (on-screen buttons): user index 0 while no real
++// gamepad is connected. `read` may be called from any thread, several times
++// a frame.
++struct ScreenPad {
++  bool (*read)(PadState* out) = nullptr;
++  void (*rumble)(uint16_t low, uint16_t high) = nullptr;
++};
++void SetScreenPad(const ScreenPad& pad);
++bool ScreenPadInUse();  // set, and no real gamepad has taken its place
++
+ // Rumble on the pad at `index` (motor speeds 0..65535) for `ms`; 0, 0
+ // stops it. No effect without a pad or motors.
+ void RumblePad(uint32_t index, uint16_t low, uint16_t high, uint32_t ms);

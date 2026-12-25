@@ -15,6 +15,10 @@
 #include "runtime/platform.h"
 #include "runtime/runtime.h"
 
+#ifdef DS_THU
+void ThuCham();  // thu_cham.cpp
+#endif
+
 namespace {
 
 // _threadstartex của thư viện C: mọi luồng game tạo bằng _beginthreadex bắt đầu ở đây. Game đặt vài luồng (cả luồng
@@ -69,5 +73,8 @@ int ChayGame(std::string game_dir, const std::string& fmodex) {
   game.lifted_dlls = {{"fmodex.dll", 0, fmodex}, {"fmod_event.dll", 0x11000000}};
   // DARKSOULS_QUAY=1: để game tự quay như bản gốc (so sánh).
   if (const char* e = std::getenv("DARKSOULS_QUAY"); !e || *e != '1') recomp::hle::SetSpinDeadline(GioHenGiuNhip);
+#ifdef DS_THU
+  ThuCham();
+#endif
   return recomp::RunProcess(game, exe, game_dir, "");
 }

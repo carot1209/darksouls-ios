@@ -1,0 +1,19 @@
+name: thu-nut
+# Thử lớp nút màn hình trong máy giả lập, không cần game. Gọi bằng tools/ios/goi_ci.sh thu-nut.yml
+on:
+  workflow_dispatch:
+    inputs:
+      may: {description: Loại máy, default: macos-15}
+run-name: thu-nut trên ${{ inputs.may }}
+permissions:
+  contents: read
+jobs:
+  thu:
+    runs-on: ${{ inputs.may }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash ios/thu_nut/chay.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: thu-nut, path: build/thu_nut/ra, if-no-files-found: ignore}

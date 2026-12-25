@@ -14,6 +14,7 @@
 #include "../../game/chay_game.h"
 #include "runtime/platform.h"
 #include "cai_dat.h"
+#include "tay_cam_ao.h"
 
 static bool Co(NSString* p) { return [NSFileManager.defaultManager fileExistsAtPath:p]; }
 
@@ -124,6 +125,20 @@ static void CoShader() {
 // Mức nóng của máy, cho nhật ký nhịp khung hình (game/nhip_khung.cpp).
 int MucNong() { return int(NSProcessInfo.processInfo.thermalState); }
 
+// Nút bàn phím trên màn hình: báo cho runtime một cái chạm vào cửa sổ game, thứ vốn đã mở và đóng bàn phím của iPhone
+// (patches/x86recomp/0005).
+static void BanPhim() {
+  int n = 0;
+  SDL_Window** cua = SDL_GetWindows(&n);
+  if (n > 0) {
+    SDL_Event e{};
+    e.type = SDL_EVENT_FINGER_UP;
+    e.tfinger.windowID = SDL_GetWindowID(cua[0]);
+    SDL_PushEvent(&e);
+  }
+  SDL_free(cua);
+}
+
 int main(int, char**) {
   NSString* docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
   MoNhatKy(docs);
@@ -148,6 +163,9 @@ int main(int, char**) {
   NSString* fmodex = [NSBundle.mainBundle pathForResource:@"fmodex" ofType:@"dll"];
   fprintf(stderr, "game: %s\n", game.lastPathComponent.UTF8String);
   recomp::platform::g_shader_created = CoShader;
+  // Vuốt từ mép vào là của game trước, vuốt lần hai mới là của iOS: nút né nằm sát mép dưới.
+  SDL_SetHint(SDL_HINT_IOS_HIDE_HOME_INDICATOR, "2");
+  BatTayCamAo(BanPhim);
   const int kq = ChayGame(game.fileSystemRepresentation, fmodex ? fmodex.fileSystemRepresentation : "");
   fprintf(stderr, "game thoat, ma %d\n", kq);
   return kq;

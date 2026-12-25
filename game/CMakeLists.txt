@@ -14,7 +14,7 @@ recomp_add_lifted(ds_ma "${MA_DA_DICH}")
 set(MUC_TOI_UU "-O1" CACHE STRING "Mức tối ưu cho mã đã dịch")
 target_compile_options(ds_ma PRIVATE ${MUC_TOI_UU})
 target_include_directories(ds_ma PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}") # noi_tuyen.h
-add_executable(darksouls main.cpp chay_game.cpp nhip_khung.cpp thu_noi_tuyen.cpp $<TARGET_OBJECTS:ds_ma>)
+add_executable(darksouls main.cpp chay_game.cpp nhip_khung.cpp cham.cpp thu_noi_tuyen.cpp thu_cham.cpp $<TARGET_OBJECTS:ds_ma>)
 # Các module HLE tự đăng ký khi nạp, không có ký hiệu nào được gọi thẳng: phải giữ chúng khi liên kết.
 target_compile_definitions(darksouls PRIVATE DS_THU) # các phép thử chỉ có ở bản PC
 target_link_options(darksouls PRIVATE "LINKER:--no-as-needed")
