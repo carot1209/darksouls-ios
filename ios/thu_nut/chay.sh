@@ -4,7 +4,7 @@ set -euo pipefail
 d="$(cd "$(dirname "$0")" && pwd)"; w="$d/../../build/thu_nut"; app="$w/ThuNut.app"; id=local.dsport.thunut
 rm -rf "$w"; mkdir -p "$app" "$w/ra"
 xcrun --sdk iphonesimulator clang++ -target arm64-apple-ios15.0-simulator -std=c++20 -fobjc-arc -O1 -Wall "$d/main.mm" \
-  -framework UIKit -framework Foundation -framework CoreGraphics -framework CoreHaptics -framework QuartzCore -o "$app/ThuNut"
+  -framework UIKit -framework Foundation -framework CoreGraphics -framework CoreHaptics -framework GameController -framework QuartzCore -o "$app/ThuNut"
 cp "$d/../vo/Info.plist" "$app/"
 for k in "CFBundleExecutable ThuNut" "CFBundleIdentifier $id" "CFBundleSupportedPlatforms:0 iPhoneSimulator"; do
   /usr/libexec/PlistBuddy -c "Set :$k" "$app/Info.plist"; done

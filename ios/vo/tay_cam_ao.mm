@@ -6,6 +6,7 @@
 #import "tay_cam_ao.h"
 
 #import <CoreHaptics/CoreHaptics.h>
+#import <GameController/GameController.h>
 #import <UIKit/UIKit.h>
 
 #include <strings.h>
@@ -577,34 +578,64 @@ static void Chu(UIButton* b, NSString* t) {  // nút kiểu hệ thống đổi 
 
 static DSTayCam* g_lop;
 
-static void MoiNhip() {  // 5 lần mỗi giây, luồng chính
-  UIWindow* cua = nil;   // cửa sổ của game: cửa sổ thường đầu tiên có bộ điều khiển
+// Cửa sổ của game: cửa sổ thường trên cùng có bộ điều khiển của SDL; không thấy thì cửa sổ thường trên cùng.
+static UIWindow* CuaSoGame() {
+  UIWindow *sdl = nil, *khac = nil;
   for (UIScene* s in UIApplication.sharedApplication.connectedScenes)
     if ([s isKindOfClass:UIWindowScene.class])
-      for (UIWindow* w in ((UIWindowScene*)s).windows)
-        if (!cua && !w.hidden && w.windowLevel == UIWindowLevelNormal && w.rootViewController) cua = w;
+      for (UIWindow* w in ((UIWindowScene*)s).windows) {
+        if (w.hidden || w.windowLevel != UIWindowLevelNormal || !w.rootViewController) continue;
+        khac = w;
+        if ([NSStringFromClass(w.rootViewController.class) hasPrefix:@"SDL_"]) sdl = w;
+      }
+  return sdl ?: khac;
+}
+
+static void ThongBao(UIWindow* cua, NSString* chu) {  // một dòng chữ, tự tắt sau 5 giây
+  UILabel* l = [UILabel new];
+  l.text = chu, l.textColor = UIColor.whiteColor, l.textAlignment = NSTextAlignmentCenter;
+  l.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
+  l.backgroundColor = [UIColor colorWithWhite:0.08 alpha:0.9];
+  l.layer.cornerRadius = 12, l.clipsToBounds = YES;
+  const CGSize z = [l sizeThatFits:cua.bounds.size];
+  l.frame = CGRectMake((cua.bounds.size.width - z.width - 36) / 2, 20, z.width + 36, 40);
+  l.layer.zPosition = 1;
+  [cua addSubview:l];
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ [l removeFromSuperview]; });
+}
+
+static void MoiNhip() {  // 5 lần mỗi giây, luồng chính
+  UIWindow* cua = CuaSoGame();
   if (!cua || cua.bounds.size.width < cua.bounds.size.height) return;
   const bool dung = cham::DangDung();
   if (!g_lop) {
     g_lop = [[DSTayCam alloc] initWithFrame:cua.bounds];
     fprintf(stderr, "nut man hinh: san sang, %.0fx%.0f diem, tay cam that %d\n", cua.bounds.size.width, cua.bounds.size.height, !dung);
   }
-  UIView* game = cua.rootViewController.view;
-  if (g_lop.superview != cua) {
+  // SDL gắn lại khung hình của game lên trên cùng cửa sổ mỗi khi tạo lớp Metal hay đổi khung (setSDLWindow gán lại
+  // rootViewController), che mất nút. Nên lúc nào cũng phải kiểm mình còn nằm trên khung hình đó không.
+  const NSUInteger minh = g_lop.superview == cua ? [cua.subviews indexOfObjectIdenticalTo:g_lop] : NSNotFound;
+  UIView* khung = cua.rootViewController.view;  // có khi UIKit bọc thêm lớp ngoài: lấy lớp nằm ngay trong cửa sổ
+  while (khung && khung.superview != cua) khung = khung.superview;
+  const NSUInteger cua_game = khung ? [cua.subviews indexOfObjectIdenticalTo:khung] : NSNotFound;
+  if (minh == NSNotFound || (cua_game != NSNotFound && minh < cua_game)) {
+    static int lan;
+    if (lan++ < 20) fprintf(stderr, "nut man hinh: dua len tren khung hinh game (%s)\n", minh == NSNotFound ? "cua so moi" : "bi che");
     g_lop.frame = cua.bounds;
-    if (game.superview == cua) [cua insertSubview:g_lop aboveSubview:game];
-    else [cua addSubview:g_lop];
+    [cua addSubview:g_lop];
   }
   if (g_lop.hidden == dung) {
     if (!dung) [g_lop chinh:NO], [g_lop nhaHet];
     g_lop.hidden = !dung;
-    fprintf(stderr, "nut man hinh: %s\n", dung ? "hien" : "an, dang dung tay cam that");
+    NSString* ten = GCController.controllers.firstObject.vendorName ?: @"không rõ tên";
+    fprintf(stderr, "nut man hinh: %s (%s)\n", dung ? "hien" : "an, dang dung tay cam that", dung ? "" : ten.UTF8String);
+    if (!dung) ThongBao(cua, [NSString stringWithFormat:@"Đang dùng tay cầm thật (%@), nút trên màn hình tự ẩn", ten]);
   }
   static int dem, nhan_cu, doc_cu, buoc_cu;
   if (++dem % 150 == 0) {
     int nhan, doc, buoc;
     cham::Dem(&nhan, &doc, &buoc);
-    if (nhan != nhan_cu) fprintf(stderr, "nut man hinh 30s: bam %d, game hoi %d lan, %d buoc\n", nhan - nhan_cu, doc - doc_cu, buoc - buoc_cu);
+    fprintf(stderr, "nut man hinh 30s: bam %d, game hoi %d lan, %d buoc, %s\n", nhan - nhan_cu, doc - doc_cu, buoc - buoc_cu, g_lop.hidden ? "dang an" : "dang hien");
     nhan_cu = nhan, doc_cu = doc, buoc_cu = buoc;
   }
 }

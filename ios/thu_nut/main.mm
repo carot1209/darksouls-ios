@@ -73,6 +73,28 @@ static void Thu() {
       het &= [t.window hitTest:CGPointMake(z.width * i / 40, z.height * j / 20) withEvent:nil] == t;
   KiemDung("ca man hinh nhan cham", het);
 
+  // Như SDL khi game tạo lớp Metal: khung hình mới thay khung cũ của bộ điều khiển, gắn lại lên trên cùng cửa sổ.
+  UIWindow* cua = t.window;
+  const CGPoint giua = CGPointMake(z.width / 2, z.height / 2);
+  for (int lan = 0; lan < 2; lan++) {
+    UIViewController* vc = cua.rootViewController;
+    UIView* khung = [[UIView alloc] initWithFrame:cua.bounds];
+    khung.backgroundColor = [UIColor colorWithRed:0.20 green:0.26 blue:0.33 alpha:1];
+    [vc.view removeFromSuperview];
+    vc.view = khung;
+    cua.rootViewController = nil;
+    cua.rootViewController = vc;
+    [cua layoutIfNeeded];
+    KiemDung("khung hinh moi che mat nut (loi cua 0.9)", [cua hitTest:giua withEvent:nil] != t);
+    if (!lan) Chup(@"5_bi_che.png");
+    MoiNhip();
+    KiemDung("nut len lai tren cung", [cua hitTest:giua withEvent:nil] == t && !t.hidden);
+  }
+  Chup(@"6_len_lai.png");
+  const NSUInteger truoc = [cua.subviews indexOfObjectIdenticalTo:t];
+  MoiNhip();
+  KiemDung("dang o tren roi thi khong dong vao", [cua.subviews indexOfObjectIdenticalTo:t] == truoc);
+
   for (int i = 0; i < P_SO; i++) {
     if (kPhan[i].nut < 0) continue;
     [t xuong:a tai:Cho(i)];
@@ -143,6 +165,7 @@ static void Thu() {
     g_tay_cam_that = true;
     MoiNhip();
     KiemDung("co tay cam that thi an", t.hidden);
+    Chup(@"7_tay_cam_that.png");
     Kiem("va nha het nut", "-" + std::to_string(cham::RB) + " nhahet ");
     fprintf(g_ra, "%s, %d loi\n", g_loi ? "HONG" : "XONG", g_loi);
     fclose(g_ra);
