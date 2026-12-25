@@ -16,6 +16,8 @@ Nền: [x86recomp](https://github.com/aplaino/x86recomp) (MIT), dịch mã x86 3
 | `tools/texture` | Thử bộ chuyển ASTC trên texture lấy từ bản game của bạn |
 | `manifest` | Địa chỉ đặc biệt của exe bản Steam |
 | `game` | Phần khởi động của game trên nền x86recomp, dựa trên darksouls-mac (MIT). `noi_tuyen.h`: vài hàm nhỏ nóng viết lại; `nhip_khung.cpp`: nhịp khung hình khi máy vẽ không kịp. Dựng được cho Linux để thử logic |
+| `ios/vo` | Vỏ app: nhật ký, cài đặt, tay cầm trên màn hình (`tay_cam_ao.mm`, hình nút ở `hinh_nut.h`; logic ở `game/cham.cpp`) |
+| `ios/thu_nut` | Thử tay cầm trên màn hình trong máy giả lập, không cần game (GitHub Actions `thu-nut`) |
 | `ios/do_may` | App dò máy: đo bộ nhớ, bắt lỗi, GPU, CPU, và biên dịch shader thật trên iPhone. `x87.h` lấy từ x86recomp (MIT) |
 
 ## Thứ tự chạy (trong WSL, trừ chỗ ghi Windows)
