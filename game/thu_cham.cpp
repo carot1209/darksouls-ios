@@ -8,12 +8,14 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <string>
 #include <thread>
 
 #include "cham.h"
 #include "runtime/hle/input_state.h"
 #include "runtime/log.h"
+#include "runtime/runtime.h"
 
 using namespace std::chrono_literals;
 
@@ -39,6 +41,14 @@ static void Can(int truc, int16_t v) {
 }
 
 static void Goc(const char* ten) {
+  using recomp::Rd32;
+  // Tốc độ và góc gốc của camera: phải về như cũ sau mỗi lần vuốt.
+  if (float t[3]; cham::GocCamera(&t[0], &t[1])) {
+    const recomp::gaddr c = Rd32(Rd32(0x0137D6DC) + 0x3C), f = Rd32(c + 0x60);
+    const uint32_t u[3] = {Rd32(f + 0x204), Rd32(f + 0x228), Rd32(f + 0x230)};
+    std::memcpy(t, u, sizeof t);
+    recomp::WarnF("chạm: tốc %.4f %.4f góc %.4f, khoá mục tiêu %d, kiểu %u\n", t[0], t[1], t[2], recomp::Rd8(f + 0x260), Rd32(c + 0x74));
+  }
   float n = 0, d = 0;
   int nhan, doc, buoc;
   const bool co = cham::GocCamera(&n, &d);

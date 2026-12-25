@@ -132,7 +132,9 @@ void TinhCanPhai(float* rx, float* ry) {
   }
   if (!d[0] && !d[1]) return TraToc();
   if (f) {
-    DatToc(f, std::fabs(d[0]) / kBuoc, std::fabs(d[1]) / kBuoc);
+    // Cần gạt chéo hết cỡ được game rút về độ dài 1, mỗi trục còn 0,7071: nhân bù lại.
+    const float bu = d[0] && d[1] ? float(M_SQRT2) : 1;
+    DatToc(f, std::fabs(d[0]) * bu / kBuoc, std::fabs(d[1]) * bu / kBuoc);
     *rx = d[0] ? std::copysign(1.0f, d[0]) : 0;
     *ry = d[1] ? std::copysign(1.0f, d[1]) : 0;
     return;
