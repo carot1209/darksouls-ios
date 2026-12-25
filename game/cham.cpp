@@ -3,7 +3,7 @@
 // Camera: game chỉ hiểu "gạt cần bao nhiêu thì quay nhanh bấy nhiêu", dưới 37% cần thì đứng im, hết cỡ được 120-240 độ
 // mỗi giây. Vuốt mà giả làm cần thì vừa ì vừa hụt. Nên khi camera theo sau nhân vật đang chạy, mỗi bước game: gạt cần
 // hết cỡ, đồng thời đặt tốc độ quay của camera sao cho bước đó quay đúng bằng quãng ngón tay vừa đi. Đường tính của
-// game vẫn nguyên: chặn góc, va chạm tường, tự cân. Ngón tay nhấc lên thì trả các tốc độ gốc về chỗ cũ.
+// game vẫn nguyên: chặn góc, va chạm tường. Ngón tay nhấc lên thì trả các tốc độ gốc về chỗ cũ.
 // Lúc khoá mục tiêu, vuốt ngang là một cái gạt cần để đổi mục tiêu. Chỗ khác (ngắm cung, ống nhòm, menu) thì giả làm cần.
 #include "cham.h"
 
@@ -69,6 +69,9 @@ constexpr gaddr kKhoaMucTieu = 0x260;
 constexpr gaddr kGocDoc = 0x140, kGocNgang = 0x144;
 constexpr gaddr kTocDoc[4] = {0x204, 0x20C, 0x21C, 0x224}, kTocNgang[4] = {0x208, 0x210, 0x220, 0x228};
 
+// Cần nghiêng về phía ngang quá góc này thì game tự kéo góc dọc về mức nó muốn và quay nhanh dần. 0: không bao giờ.
+constexpr gaddr kGocTuCan = 0x230;
+
 gaddr DocNho(gaddr p) { return g_proc->mem.IsCommitted(p) ? Rd32(p) : 0; }
 gaddr CamTheoSau() {
   const gaddr q = DocNho(kQuanLy), c = q ? DocNho(q + 0x3C) : 0;
@@ -79,18 +82,22 @@ gaddr CamTheoSau() {
 void WrF(gaddr a, float f) { uint32_t u; std::memcpy(&u, &f, 4); Wr32(a, u); }
 
 gaddr g_da_sua;       // camera đang mang tốc độ của ta
-uint32_t g_goc[8];
+uint32_t g_goc[9];
 void DatToc(gaddr f, float ngang, float doc) {
   if (g_da_sua != f) {
     for (int i = 0; i < 4; i++) g_goc[i] = Rd32(f + kTocNgang[i]), g_goc[4 + i] = Rd32(f + kTocDoc[i]);
+    g_goc[8] = Rd32(f + kGocTuCan);
     g_da_sua = f;
   }
+  Wr32(f + kGocTuCan, 0);
   for (int i = 0; i < 4; i++) WrF(f + kTocNgang[i], ngang), WrF(f + kTocDoc[i], doc);
 }
 void TraToc() {
   // Chỉ trả khi vẫn là camera đó: nạp màn khác thì chỗ nhớ này đã thành thứ khác.
-  if (g_da_sua && CamTheoSau() == g_da_sua)
+  if (g_da_sua && CamTheoSau() == g_da_sua) {
+    Wr32(g_da_sua + kGocTuCan, g_goc[8]);
     for (int i = 0; i < 4; i++) Wr32(g_da_sua + kTocNgang[i], g_goc[i]), Wr32(g_da_sua + kTocDoc[i], g_goc[4 + i]);
+  }
   g_da_sua = 0;
 }
 
@@ -218,6 +225,7 @@ void NhaHet() {
   std::fill(std::begin(g_chot), std::end(g_chot), 0);
   g_lx = g_ly = g_no[0] = g_no[1] = g_gat = 0;
   for (Ngon& n : g_ngon) n = {};
+  TraToc();  // sau đây có thể là tay cầm thật, hàm Doc không được gọi nữa
 }
 
 void VuotXuong(const void* ngon, float x, float y, bool giu_quay) {
